@@ -784,6 +784,31 @@ struct SidebarStoreTests {
         }
     }
 
+    @Test func physicalExternalDiskShowsEjectControlEvenWhenVolumeFlagsAreMissing() {
+        // Several USB/Thunderbolt enclosures report neither removable nor
+        // ejectable at the volume layer. Finder still offers Eject for those
+        // local external devices, so the sidebar must too.
+        #expect(SidebarDeviceEjectPolicy.showsEjectControl(
+            volumeIsEjectable: false, volumeIsRemovable: false,
+            volumeIsInternal: false, volumeIsLocal: true
+        ))
+    }
+
+    @Test func ejectControlIsHiddenForInternalAndNetworkVolumesWithoutEjectCapability() {
+        #expect(!SidebarDeviceEjectPolicy.showsEjectControl(
+            volumeIsEjectable: false, volumeIsRemovable: false,
+            volumeIsInternal: true, volumeIsLocal: true
+        ))
+        #expect(!SidebarDeviceEjectPolicy.showsEjectControl(
+            volumeIsEjectable: false, volumeIsRemovable: false,
+            volumeIsInternal: false, volumeIsLocal: false
+        ))
+        #expect(SidebarDeviceEjectPolicy.showsEjectControl(
+            volumeIsEjectable: true, volumeIsRemovable: false,
+            volumeIsInternal: true, volumeIsLocal: true
+        ))
+    }
+
     @Test @MainActor func ejectFailureIsActionableAndAlwaysClearsBusyState() async {
         let store = SidebarStore(preferences: MemorySidebarPreferences(), home: URL(fileURLWithPath: "/tmp/home"))
         defer { store.stopObservingMounts() }

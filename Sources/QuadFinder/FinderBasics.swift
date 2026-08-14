@@ -540,8 +540,8 @@ struct SidebarLocationsProvider {
             SidebarLocation(section: .favorites, name: L10n.tr("書類"), url: home.appendingPathComponent("Documents", isDirectory: true), systemImage: "doc"),
             SidebarLocation(section: .favorites, name: L10n.tr("ダウンロード"), url: home.appendingPathComponent("Downloads", isDirectory: true), systemImage: "arrow.down.circle")
         ]
-        let keys: [URLResourceKey] = [.volumeNameKey, .volumeIsInternalKey, .volumeIsRemovableKey,
-                                      .volumeIsEjectableKey]
+        let keys: [URLResourceKey] = [.volumeNameKey, .volumeIsInternalKey, .volumeIsLocalKey,
+                                      .volumeIsRemovableKey, .volumeIsEjectableKey]
         let volumes = fileManager.mountedVolumeURLs(includingResourceValuesForKeys: keys, options: [.skipHiddenVolumes]) ?? []
         result += volumes.map { url in
             let values = try? url.resourceValues(forKeys: Set(keys))
@@ -550,10 +550,27 @@ struct SidebarLocationsProvider {
                 name: values?.volumeName ?? url.lastPathComponent,
                 url: url,
                 systemImage: values?.volumeIsInternal == true ? "internaldrive" : "externaldrive",
-                isEjectable: values?.volumeIsEjectable == true || values?.volumeIsRemovable == true
+                isEjectable: SidebarDeviceEjectPolicy.showsEjectControl(
+                    volumeIsEjectable: values?.volumeIsEjectable,
+                    volumeIsRemovable: values?.volumeIsRemovable,
+                    volumeIsInternal: values?.volumeIsInternal,
+                    volumeIsLocal: values?.volumeIsLocal
+                )
             )
         }
         return result
+    }
+}
+
+/// Some USB and Thunderbolt drives report both `volumeIsRemovable` and
+/// `volumeIsEjectable` as false even though Finder offers an Eject command.
+/// A local volume which macOS identifies as external is still safe to present
+/// as ejectable; the actual unmount/eject call remains the final authority.
+enum SidebarDeviceEjectPolicy {
+    static func showsEjectControl(volumeIsEjectable: Bool?, volumeIsRemovable: Bool?,
+                                  volumeIsInternal: Bool?, volumeIsLocal: Bool?) -> Bool {
+        if volumeIsEjectable == true || volumeIsRemovable == true { return true }
+        return volumeIsLocal == true && volumeIsInternal == false
     }
 }
 
