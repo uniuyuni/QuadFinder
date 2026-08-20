@@ -2,6 +2,54 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Text field for `NSAlert` accessory views.
+///
+/// The app replaces the standard pasteboard menu commands with SwiftUI
+/// `Button`s, and SwiftUI disables those items while a modal alert owns the
+/// event loop. The window hierarchy is offered key equivalents before the main
+/// menu, so editing shortcuts are handled here instead of via the menu.
+@MainActor
+final class DialogTextField: NSTextField {
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { enableFieldEditorUndo() }
+        return became
+    }
+
+    override func textDidBeginEditing(_ notification: Notification) {
+        super.textDidBeginEditing(notification)
+        enableFieldEditorUndo()
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        guard let key = event.charactersIgnoringModifiers?.lowercased(),
+              let editor = currentEditor() else {
+            return super.performKeyEquivalent(with: event)
+        }
+        switch (key, flags) {
+        case ("c", .command): editor.copy(nil)
+        case ("x", .command): editor.cut(nil)
+        case ("v", .command): editor.paste(nil)
+        case ("a", .command): editor.selectAll(nil)
+        case ("z", .command):
+            guard let undo = editor.undoManager else { return super.performKeyEquivalent(with: event) }
+            if undo.canUndo { undo.undo() }
+        case ("z", [.command, .shift]):
+            guard let undo = editor.undoManager else { return super.performKeyEquivalent(with: event) }
+            if undo.canRedo { undo.redo() }
+        default: return super.performKeyEquivalent(with: event)
+        }
+        return true
+    }
+
+    /// The field editor registers undo actions only while `allowsUndo` is set,
+    /// so it has to be enabled before the first keystroke rather than on ⌘Z.
+    private func enableFieldEditorUndo() {
+        (currentEditor() as? NSTextView)?.allowsUndo = true
+    }
+}
+
 enum TabMenuPresentation {
     static var accessibilityLabel: String { L10n.tr("タブ操作") }
     /// The borderless macOS Menu draws the only visible disclosure indicator.
@@ -494,13 +542,15 @@ struct PaneView: View {
     }
 
     private func createFolder(in pane: PaneState) {
-        let field = NSTextField(string: L10n.tr("名称未設定フォルダ"))
+        let field = DialogTextField(string: L10n.tr("名称未設定フォルダ"))
         field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
         let alert = NSAlert()
         alert.messageText = L10n.tr("新規フォルダ")
         alert.accessoryView = field
         alert.addButton(withTitle: L10n.tr("作成"))
         alert.addButton(withTitle: L10n.tr("キャンセル"))
+        alert.window.initialFirstResponder = field
+        field.selectText(nil)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
             let scope = try beginSecurityScope(
@@ -544,7 +594,7 @@ struct PaneView: View {
     }
 
     private func rename(_ url: URL, in pane: PaneState) {
-        let field = NSTextField(string: url.lastPathComponent)
+        let field = DialogTextField(string: url.lastPathComponent)
         field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
         let alert = NSAlert()
         alert.messageText = L10n.tr("名前を変更")
@@ -552,6 +602,8 @@ struct PaneView: View {
         alert.accessoryView = field
         alert.addButton(withTitle: L10n.tr("変更"))
         alert.addButton(withTitle: L10n.tr("キャンセル"))
+        alert.window.initialFirstResponder = field
+        field.selectText(nil)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         do {
             let scope = try beginSecurityScope(bookmark: pane.accessBookmark, requestedURLs: [url])
@@ -664,7 +716,7 @@ struct PaneView: View {
         workspace.activate(paneID)
         guard let currentURL = workspace.pane(id: paneID)?.currentURL else { return }
 
-        let field = NSTextField(string: currentURL.path)
+        let field = DialogTextField(string: currentURL.path)
         field.frame = NSRect(x: 0, y: 0, width: 420, height: 24)
         field.placeholderString = L10n.tr("絶対パスまたは ~ で始まるパス")
         field.setAccessibilityLabel(L10n.tr("移動先のパス"))
