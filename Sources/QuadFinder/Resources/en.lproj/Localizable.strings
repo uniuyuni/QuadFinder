@@ -279,6 +279,14 @@
 "選択" = "Choose";
 "選択なし" = "No Selection";
 "選択情報" = "Selection Info";
+"タグの色" = "Tags";
+"赤" = "Red";
+"オレンジ" = "Orange";
+"黄" = "Yellow";
+"緑" = "Green";
+"青" = "Blue";
+"紫" = "Purple";
+"グレー" = "Gray";
 "選択項目を他ペインへコピー" = "Copy Selection to Another Pane";
 "選択項目を他ペインへ移動" = "Move Selection to Another Pane";
 "閉じたペインを復元" = "Restore Closed Pane";

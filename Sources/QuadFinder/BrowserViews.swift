@@ -173,6 +173,7 @@ struct ColumnFileView: View {
     let receiveDrop: ([URL], UUID?, URL, FinderDropIntent) -> Void
     let trashDropped: ([URL]) -> Void
     let contextMenu: NativeFinderContextMenuConfiguration
+    var visibleFinderTagColors = FinderTagColor.all
 
     @StateObject private var model = ColumnBrowserModel()
 
@@ -208,7 +209,7 @@ struct ColumnFileView: View {
                 }
             ),
             activate: activate, open: open, receiveDrop: receiveDrop, trashDropped: trashDropped,
-            contextMenu: contextMenu
+            contextMenu: contextMenu, visibleFinderTagColors: visibleFinderTagColors
         )
         .frame(width: 230)
     }
@@ -336,6 +337,7 @@ struct TreeFileView: View {
     let trashDropped: ([URL]) -> Void
     let selectSort: (FileSortField) -> Void
     let contextMenu: NativeFinderContextMenuConfiguration
+    var visibleFinderTagColors = FinderTagColor.all
     @StateObject private var model = TreeBrowserModel()
 
     var body: some View {
@@ -352,7 +354,7 @@ struct TreeFileView: View {
             trashDropped: trashDropped,
             sortDescriptor: sortDescriptor,
             selectSort: selectSort,
-            contextMenu: contextMenu
+            contextMenu: contextMenu, visibleFinderTagColors: visibleFinderTagColors
         )
         .onReceive(NotificationCenter.default.publisher(for: .quadFinderDirectoryDidChange)) { note in
             guard let changed = note.object as? URL else { return }

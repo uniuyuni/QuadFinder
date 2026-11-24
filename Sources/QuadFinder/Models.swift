@@ -306,6 +306,7 @@ struct WorkspaceState: Codable, Equatable, Sendable {
     var maximizedPaneID: UUID?
     var moduleSettings: ModuleSettings
     var paneLinkGroup: PaneLinkGroup?
+    var visibleFinderTagColors: Set<FinderTagColor> = FinderTagColor.all
 
     static func initial(homeURL: URL = FileManager.default.homeDirectoryForCurrentUser) -> WorkspaceState {
         let pane = PaneState(currentURL: homeURL)
@@ -402,7 +403,7 @@ struct WorkspaceState: Codable, Equatable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case version, panes, slots, activePaneID, previousActivePaneID, layout
-        case verticalRatio, horizontalRatio, maximizedPaneID, moduleSettings, paneLinkGroup
+        case verticalRatio, horizontalRatio, maximizedPaneID, moduleSettings, paneLinkGroup, visibleFinderTagColors
     }
 
     init(
@@ -444,6 +445,8 @@ struct WorkspaceState: Codable, Equatable, Sendable {
         maximizedPaneID = try c.decodeIfPresent(UUID.self, forKey: .maximizedPaneID)
         moduleSettings = try c.decodeIfPresent(ModuleSettings.self, forKey: .moduleSettings) ?? ModuleSettings()
         paneLinkGroup = try c.decodeIfPresent(PaneLinkGroup.self, forKey: .paneLinkGroup)
+        visibleFinderTagColors = try c.decodeIfPresent(Set<FinderTagColor>.self, forKey: .visibleFinderTagColors)
+            ?? FinderTagColor.all
         normalize()
     }
 }
@@ -459,6 +462,7 @@ struct FileItem: Identifiable, Hashable, Sendable {
     /// File packages (for example, `.app`) are directories on disk but are
     /// opened as documents/applications when their name is activated.
     var isPackage: Bool = false
+    var finderTagColors: [FinderTagColor] = []
 
     var id: URL { url }
     var name: String { url.lastPathComponent }
@@ -467,7 +471,7 @@ struct FileItem: Identifiable, Hashable, Sendable {
         FileItem(url: url, isDirectory: isDirectory, size: value,
                  modificationDate: modificationDate, isUbiquitous: isUbiquitous,
                  cloudDownloadStatus: cloudDownloadStatus,
-                 isSymbolicLink: isSymbolicLink, isPackage: isPackage)
+                 isSymbolicLink: isSymbolicLink, isPackage: isPackage, finderTagColors: finderTagColors)
     }
 }
 

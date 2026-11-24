@@ -345,7 +345,8 @@ struct PaneView: View {
                     showsHeader: true,
                     sortDescriptor: pane.sortDescriptor,
                     selectSort: { field in workspace.updatePane(id: paneID) { $0.sortDescriptor.select(field) } },
-                    contextMenu: nativeContextMenu(for: pane)
+                    contextMenu: nativeContextMenu(for: pane),
+                    visibleFinderTagColors: FinderTagColor.all
                 )
         } else if pane.viewStyle == .icons {
             NativeFileCollectionView(
@@ -363,7 +364,8 @@ struct PaneView: View {
                     workspace.prepareTrash(urls, origin: .dragAndDrop, accessBookmark: pane.accessBookmark)
                 },
                 isClipboardMarked: { clipboard.isMarked($0) },
-                contextMenu: nativeContextMenu(for: pane)
+                contextMenu: nativeContextMenu(for: pane),
+                visibleFinderTagColors: FinderTagColor.all
             )
         } else if pane.viewStyle == .columns {
             ColumnFileView(
@@ -385,7 +387,8 @@ struct PaneView: View {
                 trashDropped: { urls in
                     workspace.prepareTrash(urls, origin: .dragAndDrop, accessBookmark: pane.accessBookmark)
                 },
-                contextMenu: nativeContextMenu(for: pane)
+                contextMenu: nativeContextMenu(for: pane),
+                visibleFinderTagColors: FinderTagColor.all
             )
         } else {
                 TreeFileView(
@@ -402,7 +405,8 @@ struct PaneView: View {
                         workspace.prepareTrash(urls, origin: .dragAndDrop, accessBookmark: pane.accessBookmark)
                     },
                     selectSort: { field in workspace.updatePane(id: paneID) { $0.sortDescriptor.select(field) } },
-                    contextMenu: nativeContextMenu(for: pane)
+                    contextMenu: nativeContextMenu(for: pane),
+                    visibleFinderTagColors: FinderTagColor.all
                 )
         }
     }

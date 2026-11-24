@@ -808,6 +808,15 @@ final class WorkspaceStore: ObservableObject {
         save()
     }
 
+    func setFinderTagColor(_ color: FinderTagColor, visible: Bool) {
+        if visible {
+            state.visibleFinderTagColors.insert(color)
+        } else {
+            state.visibleFinderTagColors.remove(color)
+        }
+        save()
+    }
+
     func report(_ title: String, error: Error) {
         self.error = UserFacingError(title: title, message: error.localizedDescription)
     }

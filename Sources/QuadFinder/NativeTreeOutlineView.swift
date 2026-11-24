@@ -18,6 +18,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
     var sortDescriptor: FileSortDescriptor? = nil
     var selectSort: ((FileSortField) -> Void)? = nil
     var contextMenu: NativeFinderContextMenuConfiguration? = nil
+    var visibleFinderTagColors = FinderTagColor.all
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -81,11 +82,14 @@ struct NativeTreeOutlineView: NSViewRepresentable {
             if kind == .name { cell.imageView?.image = NSWorkspace.shared.icon(forFile: row.item.url.path) }
             cell.textField?.stringValue = text(for: row.item, column: kind)
             cell.textField?.toolTip = row.item.url.path
-            cell.constraints.first(where: { $0.identifier == "TreeIndent" })?.constant = CGFloat(row.depth * 14 + 20)
+            let gutter = parent.visibleFinderTagColors.isEmpty ? 0 : FinderTagDotsView.gutterWidth
+            cell.constraints.first(where: { $0.identifier == "TreeIndent" })?.constant = CGFloat(row.depth * 14 + 20) + gutter
             if kind == .name, let button = cell.viewWithTag(91) as? NSButton {
+                cell.subviews.compactMap { $0 as? FinderTagDotsView }.first?
+                    .configure(row.item.finderTagColors, visibleColors: parent.visibleFinderTagColors)
                 button.isHidden = !row.item.isDirectory || row.item.isSymbolicLink
                 button.identifier = .init(row.item.url.absoluteString)
-                button.frame.origin.x = CGFloat(row.depth * 14 + 2)
+                button.frame.origin.x = CGFloat(row.depth * 14 + 2) + gutter
                 let isExpanded = parent.expandedURLs.contains(row.item.url)
                 button.image = NSImage(
                     systemSymbolName: isExpanded ? "chevron.down" : "chevron.right",
@@ -112,6 +116,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
                 let image = NSImageView(); image.translatesAutoresizingMaskIntoConstraints = false; cell.imageView = image; cell.addSubview(image)
                 let indent = image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 20); indent.identifier = "TreeIndent"
                 NSLayoutConstraint.activate([indent, image.centerYAnchor.constraint(equalTo: cell.centerYAnchor), image.widthAnchor.constraint(equalToConstant: 14), image.heightAnchor.constraint(equalToConstant: 14), text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5)])
+                FinderTagDotsView().install(in: cell, centeredOn: cell.centerYAnchor)
             } else { text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4).isActive = true }
             text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4).isActive = true
             text.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true

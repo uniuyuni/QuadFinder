@@ -44,6 +44,7 @@ struct NativeFileTableView: NSViewRepresentable {
     var sortDescriptor: FileSortDescriptor? = nil
     var selectSort: ((FileSortField) -> Void)? = nil
     var contextMenu: NativeFinderContextMenuConfiguration? = nil
+    var visibleFinderTagColors = FinderTagColor.all
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -109,7 +110,13 @@ struct NativeFileTableView: NSViewRepresentable {
             guard let kind = tableColumn.flatMap({ NativeFileColumn(rawValue: $0.identifier.rawValue) }) else { return nil }
             let id = NSUserInterfaceItemIdentifier("NativeFileCell.\(kind.rawValue)")
             let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView) ?? makeCell(id, kind: kind)
-            if kind == .name { cell.imageView?.image = NSWorkspace.shared.icon(forFile: item.url.path) }
+            if kind == .name {
+                cell.imageView?.image = NSWorkspace.shared.icon(forFile: item.url.path)
+                cell.subviews.compactMap { $0 as? FinderTagDotsView }.first?
+                    .configure(item.finderTagColors, visibleColors: parent.visibleFinderTagColors)
+                cell.constraints.first { $0.identifier == "FileIconInset" }?.constant =
+                    4 + (parent.visibleFinderTagColors.isEmpty ? 0 : FinderTagDotsView.gutterWidth)
+            }
             cell.textField?.stringValue = text(for: item, column: kind)
             cell.toolTip = item.url.path
             return cell
@@ -131,7 +138,10 @@ struct NativeFileTableView: NSViewRepresentable {
             if kind == .name {
                 let image = NSImageView(); image.translatesAutoresizingMaskIntoConstraints = false; image.imageScaling = .scaleProportionallyUpOrDown
                 cell.imageView = image; cell.addSubview(image)
-                NSLayoutConstraint.activate([image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4), image.centerYAnchor.constraint(equalTo: cell.centerYAnchor), image.widthAnchor.constraint(equalToConstant: 14), image.heightAnchor.constraint(equalToConstant: 14), text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5)])
+                let inset = image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4)
+                inset.identifier = "FileIconInset"
+                NSLayoutConstraint.activate([inset, image.centerYAnchor.constraint(equalTo: cell.centerYAnchor), image.widthAnchor.constraint(equalToConstant: 14), image.heightAnchor.constraint(equalToConstant: 14), text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5)])
+                FinderTagDotsView().install(in: cell, centeredOn: cell.centerYAnchor)
             } else { text.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4).isActive = true }
             text.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -4).isActive = true
             text.centerYAnchor.constraint(equalTo: cell.centerYAnchor).isActive = true

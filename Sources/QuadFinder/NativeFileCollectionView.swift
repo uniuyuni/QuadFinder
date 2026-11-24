@@ -14,6 +14,7 @@ struct NativeFileCollectionView: NSViewRepresentable {
     let trashDropped: ([URL]) -> Void
     let isClipboardMarked: (URL) -> Bool
     var contextMenu: NativeFinderContextMenuConfiguration? = nil
+    var visibleFinderTagColors = FinderTagColor.all
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -70,7 +71,8 @@ struct NativeFileCollectionView: NSViewRepresentable {
             guard let cell = viewItem as? NativeFileCollectionItem,
                   parent.items.indices.contains(indexPath.item) else { return viewItem }
             let item = parent.items[indexPath.item]
-            cell.configure(item: item, dimmed: parent.isClipboardMarked(item.url))
+            cell.configure(item: item, dimmed: parent.isClipboardMarked(item.url),
+                           visibleFinderTagColors: parent.visibleFinderTagColors)
             return cell
         }
 
@@ -230,6 +232,7 @@ struct NativeFileCollectionView: NSViewRepresentable {
 @MainActor final class NativeFileCollectionItem: NSCollectionViewItem {
     static let identifier = NSUserInterfaceItemIdentifier("NativeFileCollectionItem")
     private let background = NSBox()
+    private let tagDots = FinderTagDotsView()
 
     override func loadView() {
         view = NSView()
@@ -248,6 +251,7 @@ struct NativeFileCollectionView: NSViewRepresentable {
         text.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(background); view.addSubview(image); view.addSubview(text)
         imageView = image; textField = text
+        tagDots.install(in: view, centeredOn: image.centerYAnchor)
         NSLayoutConstraint.activate([
             background.leadingAnchor.constraint(equalTo: view.leadingAnchor), background.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             background.topAnchor.constraint(equalTo: view.topAnchor), background.bottomAnchor.constraint(equalTo: view.bottomAnchor),
@@ -258,11 +262,12 @@ struct NativeFileCollectionView: NSViewRepresentable {
         ])
     }
 
-    func configure(item: FileItem, dimmed: Bool) {
+    func configure(item: FileItem, dimmed: Bool, visibleFinderTagColors: Set<FinderTagColor> = FinderTagColor.all) {
         imageView?.image = NSWorkspace.shared.icon(forFile: item.url.path)
         textField?.stringValue = item.name
         view.alphaValue = dimmed ? 0.5 : 1
         view.toolTip = item.url.path
+        tagDots.configure(item.finderTagColors, visibleColors: visibleFinderTagColors)
         updateSelection()
     }
 

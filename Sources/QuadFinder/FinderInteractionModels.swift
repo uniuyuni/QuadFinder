@@ -242,6 +242,7 @@ struct FinderItemInfo: Identifiable, Equatable, Sendable {
     let modified: Date?
     let kind: String
     let permissions: String
+    var tagColors: [FinderTagColor] = []
     var id: URL { url }
 }
 
@@ -428,13 +429,27 @@ final class GetInfoModel: ObservableObject, Identifiable {
                             url: url, isDirectory: values.isDirectory == true,
                             size: values.fileSize.map(Int64.init), created: values.creationDate,
                             modified: values.contentModificationDate,
-                            kind: values.localizedTypeDescription ?? L10n.tr("不明"), permissions: permissions
+                            kind: values.localizedTypeDescription ?? L10n.tr("不明"), permissions: permissions,
+                            tagColors: FinderTagColor.read(from: url)
                         )
                     }
                 }.value
                 errorMessage = nil
             } catch { errorMessage = error.localizedDescription }
         }
+    }
+
+    func setTag(_ color: FinderTagColor, on url: URL, enabled: Bool) {
+        do {
+            var scope = SecurityScopeSession()
+            try scope.add(bookmark: bookmark, requestedURLs: [url])
+            defer { scope.stop() }
+            try FinderTagColor.set(color, on: url, enabled: enabled)
+            if let index = items.firstIndex(where: { $0.url == url }) {
+                items[index].tagColors = FinderTagColor.read(from: url)
+            }
+            NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: url.deletingLastPathComponent())
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func waitForLoad() async { await loadTask?.value }
@@ -536,6 +551,21 @@ struct GetInfoSheet: View {
                         infoRow("アクセス権", item.permissions)
                         infoRow("作成日時", item.created?.formatted(date: .numeric, time: .standard) ?? "—")
                         infoRow("変更日時", item.modified?.formatted(date: .numeric, time: .standard) ?? "—")
+                        GridRow(alignment: .center) {
+                            Text(L10n.tr("タグの色")).foregroundStyle(.secondary)
+                            HStack(spacing: 3) {
+                                ForEach(FinderTagColor.allCases, id: \.self) { tag in
+                                    let selected = item.tagColors.contains(tag)
+                                    Button { model.setTag(tag, on: item.url, enabled: !selected) } label: {
+                                        Circle().strokeBorder(Color(nsColor: tag.color), lineWidth: 1)
+                                            .background(Color(nsColor: tag.color).opacity(selected ? 1 : 0.15), in: Circle())
+                                            .frame(width: 14, height: 14)
+                                            .overlay { if selected { Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)) } }
+                                            .frame(width: 22, height: 22)
+                                    }.buttonStyle(.plain).help(tag.title).accessibilityLabel(tag.title)
+                                }
+                            }
+                        }
                     }.font(.caption)
                 }
                 .textSelection(.enabled)

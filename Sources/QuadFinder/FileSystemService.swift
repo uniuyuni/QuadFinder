@@ -140,7 +140,8 @@ struct FileSystemService: FileOperating, Sendable {
                     isUbiquitous: values.isUbiquitousItem == true,
                     cloudDownloadStatus: values.ubiquitousItemDownloadingStatus?.rawValue,
                     isSymbolicLink: values.isSymbolicLink == true,
-                    isPackage: values.isPackage == true
+                    isPackage: values.isPackage == true,
+                    finderTagColors: FinderTagColor.read(from: itemURL)
                 ))
                 if values.isPackage == true, size == nil { packagesNeedingSize.append(items.count - 1) }
             }
