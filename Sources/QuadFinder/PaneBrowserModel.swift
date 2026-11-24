@@ -6,6 +6,7 @@ final class PaneBrowserModel: ObservableObject {
     @Published private(set) var items: [FileItem] = []
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: UserFacingError?
+    private(set) var needsFolderAccess = false
 
     let paneID: UUID
     private let fileSystem: FileSystemService
@@ -28,6 +29,7 @@ final class PaneBrowserModel: ObservableObject {
         let generation = UUID()
         loadGeneration = generation
         isLoading = true
+        needsFolderAccess = false
         loadError = nil
         loadTask = Task {
             var scopedURL: URL?
@@ -37,8 +39,9 @@ final class PaneBrowserModel: ObservableObject {
                 if loadGeneration == generation { isLoading = false }
             }
             do {
-                if let bookmark {
-                    scopedURL = try FileSystemService.resolveBookmark(bookmark)
+                if let bookmark, let resolved = try? FileSystemService.resolveBookmark(bookmark),
+                   SecurityScopeAccess().contains(scopeURL: resolved, requestedURL: url) {
+                    scopedURL = resolved
                     startedSecurityScope = scopedURL?.startAccessingSecurityScopedResource() == true
                 }
                 let result = try await fileSystem.listDirectory(url, showsHiddenFiles: showsHiddenFiles, bypassCache: bypassCache)
@@ -49,7 +52,9 @@ final class PaneBrowserModel: ObservableObject {
                 // Cancellation is expected when this pane navigates again.
             } catch {
                 guard !Task.isCancelled, loadGeneration == generation else { return }
-                loadError = UserFacingError(title: L10n.tr("フォルダを開けません"), message: error.localizedDescription)
+                needsFolderAccess = FileAccessFailure.isPermissionDenied(error)
+                let message = needsFolderAccess ? error.localizedDescription + "\n\n" + FileAccessFailure.guidance : error.localizedDescription
+                loadError = UserFacingError(title: L10n.tr("フォルダを開けません"), message: message)
             }
         }
     }

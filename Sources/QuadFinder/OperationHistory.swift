@@ -50,6 +50,7 @@ enum HistoryStep: Codable, Equatable, Sendable {
     case created(URL)
     case copied(source: URL, target: URL, sourceFingerprint: HistoryFingerprint, targetFingerprint: HistoryFingerprint)
     case createdDirectory(URL)
+    case removedEmptyDirectory(URL, permissions: Int)
     case duplicated(source: URL, target: URL, sourceFingerprint: HistoryFingerprint, targetFingerprint: HistoryFingerprint)
     case symbolicLink(source: URL, target: URL, targetFingerprint: HistoryFingerprint)
     case moved(from: URL, to: URL)
@@ -183,6 +184,8 @@ final class OperationHistoryStore: ObservableObject {
         switch step {
         case .created(let u), .createdDirectory(let u):
             guard FileManager.default.fileExists(atPath: u.path) else { throw HistoryError.stale(u) }
+        case .removedEmptyDirectory(let url, _):
+            guard !FileManager.default.fileExists(atPath: url.path) else { throw HistoryError.conflict(url) }
         case .copied(_, let t, _, let fp), .duplicated(_, let t, _, let fp), .symbolicLink(_, let t, let fp):
             guard HistoryFingerprint.capture(t) == fp else { throw HistoryError.stale(t) }
         case .moved(let from, let to):
@@ -201,6 +204,10 @@ final class OperationHistoryStore: ObservableObject {
         switch step {
         case .created(let u): throw HistoryError.unrestorable(u)
         case .createdDirectory(let t): guard !FileManager.default.fileExists(atPath: t.path) else { throw HistoryError.conflict(t) }
+        case .removedEmptyDirectory(let url, _):
+            guard (try? FileManager.default.attributesOfItem(atPath: url.path)[.type]) as? FileAttributeType == .typeDirectory else {
+                throw HistoryError.stale(url)
+            }
         case .copied(let s, let t, let fp, _), .duplicated(let s, let t, let fp, _):
             guard HistoryFingerprint.capture(s) == fp, !FileManager.default.fileExists(atPath: t.path) else { throw HistoryError.conflict(t) }
         case .symbolicLink(let s, let t, _):
@@ -228,6 +235,9 @@ final class OperationHistoryStore: ObservableObject {
         case .createdDirectory(let target):
             guard FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.stale(target) }
             var result: NSURL?; try FileManager.default.trashItem(at: target, resultingItemURL: &result)
+        case .removedEmptyDirectory(let directory, let permissions):
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: permissions])
         case .moved(let from, let to):
             guard FileManager.default.fileExists(atPath: to.path), !FileManager.default.fileExists(atPath: from.path) else { throw HistoryError.conflict(from) }
             try FileManager.default.moveItem(at: to, to: from)
@@ -260,6 +270,9 @@ final class OperationHistoryStore: ObservableObject {
         case .createdDirectory(let target):
             guard !FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.conflict(target) }
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+            return step
+        case .removedEmptyDirectory(let directory, _):
+            guard FileSystemService.removeEmptyDirectory(directory) else { throw HistoryError.conflict(directory) }
             return step
         case .copied(let source, let target, let sourceFingerprint, _),
              .duplicated(let source, let target, let sourceFingerprint, _):

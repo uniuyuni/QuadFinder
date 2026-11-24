@@ -4,6 +4,7 @@ import Foundation
 enum TransferConflictPolicy: String, CaseIterable, Sendable {
     case missingOnly = "存在しない項目のみ"
     case newerOnly = "新しい項目のみ"
+    case differentContents = "内容が異なるファイルのみ（バイナリ比較）"
     case replace = "上書き"
     case synchronize = "同期（ターゲットを一致）"
     case autoRename = "自動で名前を変更"
@@ -28,6 +29,7 @@ enum TransferPlanActionKind: String, Sendable {
 struct TransferItemFingerprint: Equatable, Sendable {
     let isDirectory: Bool
     let isSymbolicLink: Bool
+    let isRegularFile: Bool
     let size: Int64?
     let modificationDate: Date?
 }
@@ -100,6 +102,7 @@ enum TransferPlanError: LocalizedError, Equatable {
     case overwriteNotConfirmed
     case deletionNotConfirmed
     case trashUnavailable(URL)
+    case insufficientSpace(required: Int64, available: Int64)
 
     var errorDescription: String? {
         switch self {
@@ -113,6 +116,7 @@ enum TransferPlanError: LocalizedError, Equatable {
         case .confirmationRequired: L10n.tr("実行前の確認が完了していません。")
         case .overwriteNotConfirmed: L10n.tr("上書きが明示的に確認されていません。")
         case .deletionNotConfirmed: L10n.tr("削除が明示的に確認されていません。")
+        case .insufficientSpace(let required, let available): L10n.format("空き容量が不足しています（必要: %1$lld バイト、空き: %2$lld バイト）。", required, available)
         case .trashUnavailable(let url): L10n.format("項目をゴミ箱へ移動できません。完全削除は行いません: %@", url.path)
         }
     }
@@ -120,18 +124,25 @@ enum TransferPlanError: LocalizedError, Equatable {
 
 struct TransferPlanningService: Sendable {
     func makePlan(_ request: TransferPlanRequest, policy: TransferConflictPolicy) async throws -> TransferExecutionPlan {
-        try await Task.detached(priority: .userInitiated) {
-            try Self.makePlanSynchronously(request, policy: policy)
-        }.value
+        let worker = Task.detached(priority: .userInitiated) {
+            var scopes = SecurityScopeSession()
+            defer { scopes.stop() }
+            try scopes.add(bookmark: request.sourceAccessBookmark, requestedURLs: request.sourceURLs)
+            try scopes.add(bookmark: request.targetAccessBookmark, requestedURLs: [request.targetDirectoryURL])
+            return try Self.makePlanSynchronously(request, policy: policy)
+        }
+        return try await withTaskCancellationHandler {
+            try await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
     }
 
     private static func makePlanSynchronously(
         _ request: TransferPlanRequest, policy: TransferConflictPolicy
     ) throws -> TransferExecutionPlan {
         guard !request.sourceURLs.isEmpty else { throw TransferPlanError.noSources }
-        var destinationIsDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: request.targetDirectoryURL.path, isDirectory: &destinationIsDirectory),
-              destinationIsDirectory.boolValue else {
+        guard try checkedFingerprint(request.targetDirectoryURL.resolvingSymlinksInPath())?.isDirectory == true else {
             throw TransferPlanError.destinationNotDirectory(request.targetDirectoryURL)
         }
 
@@ -142,7 +153,7 @@ struct TransferPlanningService: Sendable {
         for rawSource in request.sourceURLs {
             try Task.checkCancellation()
             let source = rawSource.standardizedFileURL
-            guard let sourceFingerprint = fingerprint(source) else { throw TransferPlanError.sourceUnavailable(source) }
+            guard let sourceFingerprint = try checkedFingerprint(source) else { throw TransferPlanError.sourceUnavailable(source) }
             let target = targetDirectory.appendingPathComponent(source.lastPathComponent).standardizedFileURL
             guard targets.insert(target).inserted else { throw TransferPlanError.duplicateTarget(target) }
             let canonicalSource = source.resolvingSymlinksInPath().standardizedFileURL
@@ -168,8 +179,8 @@ struct TransferPlanningService: Sendable {
         source: URL, target: URL, policy: TransferConflictPolicy, actions: inout [TransferPlanAction]
     ) throws {
         try Task.checkCancellation()
-        guard let sourceFingerprint = fingerprint(source) else { throw TransferPlanError.sourceUnavailable(source) }
-        guard let targetFingerprint = fingerprint(target) else {
+        guard let sourceFingerprint = try checkedFingerprint(source) else { throw TransferPlanError.sourceUnavailable(source) }
+        guard let targetFingerprint = try checkedFingerprint(target) else {
             actions.append(TransferPlanAction(
                 kind: .copy, sourceURL: source, targetURL: target, sourceFingerprint: sourceFingerprint,
                 targetFingerprint: nil, isSelected: true
@@ -179,7 +190,7 @@ struct TransferPlanningService: Sendable {
 
         let mergeableDirectories = sourceFingerprint.isDirectory && !sourceFingerprint.isSymbolicLink
             && targetFingerprint.isDirectory && !targetFingerprint.isSymbolicLink
-        if mergeableDirectories && policy != .replace && policy != .autoRename {
+        if mergeableDirectories && policy != .autoRename {
             actions.append(TransferPlanAction(
                 kind: .merge, sourceURL: source, targetURL: target,
                 sourceFingerprint: sourceFingerprint, targetFingerprint: targetFingerprint,
@@ -200,13 +211,23 @@ struct TransferPlanningService: Sendable {
                     let extra = targetByName[name]!
                     actions.append(TransferPlanAction(
                         kind: .trashTarget, sourceURL: nil, targetURL: extra,
-                        sourceFingerprint: nil, targetFingerprint: fingerprint(extra), isSelected: true
+                        sourceFingerprint: nil, targetFingerprint: try checkedFingerprint(extra), isSelected: true
                     ))
                 }
             }
             return
         }
 
+        // A file with the same name as a destination folder must not
+        // replace that folder or its contents during a comparison transfer.
+        if policy == .autoRename || (targetFingerprint.isDirectory && policy == .replace) {
+            let renamedTarget = availableRenameTarget(for: target)
+            actions.append(TransferPlanAction(
+                kind: .autoRename, sourceURL: source, targetURL: renamedTarget,
+                sourceFingerprint: sourceFingerprint, targetFingerprint: nil, isSelected: true
+            ))
+            return
+        }
         let actionKind: TransferPlanActionKind
         let selected: Bool
         switch policy {
@@ -215,22 +236,39 @@ struct TransferPlanningService: Sendable {
         case .newerOnly:
             let sourceDate = sourceFingerprint.modificationDate ?? .distantPast
             let targetDate = targetFingerprint.modificationDate ?? .distantPast
-            actionKind = sourceDate > targetDate ? .replace : .skip
-            selected = actionKind == .replace
+            selected = !targetFingerprint.isDirectory && sourceDate > targetDate
+            actionKind = selected ? .replace : .skip
+        case .differentContents:
+            if sourceFingerprint.isRegularFile, targetFingerprint.isRegularFile {
+                selected = try !binaryEqual(source, target, sourceSize: sourceFingerprint.size, targetSize: targetFingerprint.size)
+            } else {
+                selected = false
+            }
+            actionKind = selected ? .replace : .skip
         case .replace, .synchronize:
             actionKind = .replace; selected = true
         case .autoRename:
-            let renamedTarget = availableRenameTarget(for: target)
-            actions.append(TransferPlanAction(
-                kind: .autoRename, sourceURL: source, targetURL: renamedTarget,
-                sourceFingerprint: sourceFingerprint, targetFingerprint: nil, isSelected: true
-            ))
             return
         }
         actions.append(TransferPlanAction(
             kind: actionKind, sourceURL: source, targetURL: target, sourceFingerprint: sourceFingerprint,
             targetFingerprint: targetFingerprint, isSelected: selected
         ))
+    }
+
+    private static func binaryEqual(_ source: URL, _ target: URL, sourceSize: Int64?, targetSize: Int64?) throws -> Bool {
+        guard let sourceSize, let targetSize, sourceSize == targetSize else { return false }
+        let left = try FileHandle(forReadingFrom: source)
+        defer { try? left.close() }
+        let right = try FileHandle(forReadingFrom: target)
+        defer { try? right.close() }
+        while true {
+            try Task.checkCancellation()
+            let a = try left.read(upToCount: 1024 * 1024) ?? Data()
+            let b = try right.read(upToCount: 1024 * 1024) ?? Data()
+            if a != b { return false }
+            if a.isEmpty { return true }
+        }
     }
 
     /// Finder-like conflict names. The candidate is part of the preview and
@@ -256,15 +294,19 @@ struct TransferPlanningService: Sendable {
         )
     }
 
-    static func fingerprint(_ url: URL) -> TransferItemFingerprint? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        // URLResourceValues may be cached by Foundation. A transfer plan's
-        // pre-execution stale check must query the filesystem afresh.
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+    static func checkedFingerprint(_ url: URL) throws -> TransferItemFingerprint? {
+        // Transfer validation must query the filesystem afresh.
+        let attributes: [FileAttributeKey: Any]
+        do {
+            attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
         let fileType = attributes[.type] as? FileAttributeType
         return TransferItemFingerprint(
             isDirectory: fileType == .typeDirectory,
             isSymbolicLink: fileType == .typeSymbolicLink,
+            isRegularFile: fileType == .typeRegular,
             size: (attributes[.size] as? NSNumber)?.int64Value,
             modificationDate: attributes[.modificationDate] as? Date
         )
@@ -284,6 +326,17 @@ struct TransferExecutionService: Sendable {
             }
             defer { scopedURLs.forEach { $0.stopAccessingSecurityScopedResource() } }
             try Self.validate(plan, allowsOverwrite: allowsOverwrite, allowsDelete: allowsDelete)
+            let sources = try plan.selectedActions.compactMap { action -> URL? in
+                guard action.kind != .trashTarget, let source = action.sourceURL else { return nil }
+                if plan.kind == .move && action.kind != .replace {
+                    if try FileSystemService.isSameVolume(source.deletingLastPathComponent(), action.targetURL.deletingLastPathComponent()) {
+                        return nil
+                    }
+                }
+                return source
+            }
+            let required = try FileSystemService.measure(sources).bytes
+            try FileSystemService.checkAvailableSpace(required: required, at: plan.targetDirectoryURL)
             return try Self.executeSynchronously(plan, progress: progress)
         }
         return try await withTaskCancellationHandler {
@@ -309,11 +362,11 @@ struct TransferExecutionService: Sendable {
         for action in plan.actions where action.isSelected || action.kind == .merge {
             try Task.checkCancellation()
             if let source = action.sourceURL,
-               TransferPlanningService.fingerprint(source) != action.sourceFingerprint {
+               try TransferPlanningService.checkedFingerprint(source) != action.sourceFingerprint {
                 throw TransferPlanError.stalePlan
             }
             if action.kind != .autoRename,
-               TransferPlanningService.fingerprint(action.targetURL) != action.targetFingerprint {
+               try TransferPlanningService.checkedFingerprint(action.targetURL) != action.targetFingerprint {
                 throw TransferPlanError.stalePlan
             }
         }
@@ -322,7 +375,6 @@ struct TransferExecutionService: Sendable {
     private static func executeSynchronously(
         _ plan: TransferExecutionPlan, progress: @escaping @Sendable (FileOperationProgress) -> Void
     ) throws -> OperationOutcome {
-        var sourceDirectories = Set<URL>()
         var steps: [HistoryStep] = []
         var resultingURLs: [URL] = []
         let total = plan.selectedActions.count
@@ -341,18 +393,17 @@ struct TransferExecutionService: Sendable {
                     try FileManager.default.moveItem(at: source, to: action.targetURL)
                     steps.append(.moved(from: source, to: action.targetURL))
                 } else {
-                    try FileManager.default.copyItem(at: source, to: action.targetURL)
+                    try stagedCopy(source, to: action.targetURL)
                     guard let sourceFP = HistoryFingerprint.capture(source), let targetFP = HistoryFingerprint.capture(action.targetURL) else {
                         throw TransferPlanError.stalePlan
                     }
                     steps.append(.copied(source: source, target: action.targetURL, sourceFingerprint: sourceFP, targetFingerprint: targetFP))
                 }
                 resultingURLs.append(action.targetURL)
-                sourceDirectories.insert(source.deletingLastPathComponent())
             case .autoRename:
                 guard let source = action.sourceURL else { throw TransferPlanError.stalePlan }
                 var destination = action.targetURL
-                let originalTarget = plan.targetDirectoryURL.appendingPathComponent(source.lastPathComponent)
+                let originalTarget = destination.deletingLastPathComponent().appendingPathComponent(source.lastPathComponent)
                 while true {
                     try Task.checkCancellation()
                     if FileManager.default.fileExists(atPath: destination.path) {
@@ -363,7 +414,7 @@ struct TransferExecutionService: Sendable {
                             try FileManager.default.moveItem(at: source, to: destination)
                             steps.append(.moved(from: source, to: destination))
                         } else {
-                            try FileManager.default.copyItem(at: source, to: destination)
+                            try stagedCopy(source, to: destination)
                             guard let sourceFP = HistoryFingerprint.capture(source),
                                   let targetFP = HistoryFingerprint.capture(destination) else {
                                 throw TransferPlanError.stalePlan
@@ -377,34 +428,35 @@ struct TransferExecutionService: Sendable {
                         // A different process can claim the previewed name
                         // between existence check and copy/move. Retry only
                         // that collision; propagate every other filesystem error.
-                        guard FileManager.default.fileExists(atPath: destination.path),
-                              FileManager.default.fileExists(atPath: source.path) else { throw error }
+                        let failure = error as NSError
+                        guard (failure.domain == NSCocoaErrorDomain && failure.code == CocoaError.fileWriteFileExists.rawValue)
+                            || (failure.domain == NSPOSIXErrorDomain && failure.code == Int(EEXIST)) else { throw error }
                         destination = TransferPlanningService.availableRenameTarget(for: originalTarget)
                     }
                 }
-                sourceDirectories.insert(source.deletingLastPathComponent())
             case .replace:
                 guard let source = action.sourceURL else { throw TransferPlanError.stalePlan }
                 guard let sourceFP = HistoryFingerprint.capture(source) else { throw TransferPlanError.stalePlan }
                 let staging = action.targetURL.deletingLastPathComponent()
                     .appendingPathComponent(".quadfinder-stage-\(UUID().uuidString)")
                 var replacedTrashURL: URL?
+                var published = false
                 do {
                     try FileManager.default.copyItem(at: source, to: staging)
                     replacedTrashURL = try trash(action.targetURL)
                     try FileManager.default.moveItem(at: staging, to: action.targetURL)
-                    if plan.kind == .move { try FileManager.default.removeItem(at: source) }
+                    published = true
                     guard let newFP = HistoryFingerprint.capture(action.targetURL) else { throw TransferPlanError.stalePlan }
+                    if plan.kind == .move { try FileManager.default.removeItem(at: source) }
                     steps.append(.replaced(source: source, target: action.targetURL, oldTrashURL: replacedTrashURL,
                                            sourceFingerprint: sourceFP, newFingerprint: newFP, movesSource: plan.kind == .move))
                     resultingURLs.append(action.targetURL)
                 } catch {
                     try? FileManager.default.removeItem(at: staging)
                     if let replacedTrashURL {
-                        if plan.kind == .move, !FileManager.default.fileExists(atPath: source.path),
-                           FileManager.default.fileExists(atPath: action.targetURL.path) {
-                            try? FileManager.default.moveItem(at: action.targetURL, to: source)
-                        } else if FileManager.default.fileExists(atPath: action.targetURL.path) {
+                        // Keep the fully staged destination if removing a
+                        // source directory failed partway through.
+                        if published, plan.kind != .move || sourceFP.type != FileAttributeType.typeDirectory.rawValue {
                             try? FileManager.default.removeItem(at: action.targetURL)
                         }
                         if !FileManager.default.fileExists(atPath: action.targetURL.path) {
@@ -413,7 +465,6 @@ struct TransferExecutionService: Sendable {
                     }
                     throw error
                 }
-                sourceDirectories.insert(source.deletingLastPathComponent())
             case .trashTarget:
                 let trashed = try trash(action.targetURL)
                 steps.append(.trashed(original: action.targetURL, trashURL: trashed))
@@ -424,23 +475,33 @@ struct TransferExecutionService: Sendable {
               progress(.init(completedBytes: completedBytes, totalBytes: totalBytes, completedItems: steps.count,
                              totalItems: total, currentURL: action.targetURL))
             } catch {
-                throw PartialOperationFailure(outcome: .init(completedBytes: 0, completedItems: steps.count,
+                throw PartialOperationFailure(outcome: .init(completedBytes: completedBytes, completedItems: steps.count,
                                                               resultingURLs: resultingURLs, historySteps: steps), underlying: error)
             }
         }
         progress(.init(completedBytes: totalBytes, totalBytes: totalBytes, completedItems: total,
                        totalItems: total, currentURL: plan.selectedActions.last?.targetURL))
         if plan.kind == .move {
-            // Merge moves may leave now-empty source directories. Never remove a non-empty directory.
-            for directory in sourceDirectories.sorted(by: { $0.path.count > $1.path.count }) {
-                if (try? FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty) == true,
-                   plan.sourceURLs.contains(where: { directory.path.hasPrefix($0.path) }) {
-                    try? FileManager.default.removeItem(at: directory)
-                }
+            // Work from the deepest folder up so undo can restore parent
+            // directories before returning their children.
+            let mergedDirectories = plan.actions.filter { $0.kind == .merge }.compactMap(\.sourceURL)
+            for directory in mergedDirectories.reversed() {
+                guard let attributes = try? FileManager.default.attributesOfItem(atPath: directory.path),
+                      let mode = attributes[.posixPermissions] as? NSNumber,
+                      FileSystemService.removeEmptyDirectory(directory) else { continue }
+                steps.append(.removedEmptyDirectory(directory, permissions: mode.intValue))
             }
         }
-        return OperationOutcome(completedBytes: completedBytes, completedItems: steps.count,
+        return OperationOutcome(completedBytes: completedBytes, completedItems: total,
                                 resultingURLs: resultingURLs, historySteps: steps)
+    }
+
+    private static func stagedCopy(_ source: URL, to destination: URL) throws {
+        let staging = destination.deletingLastPathComponent().appendingPathComponent(".quadfinder-stage-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: staging) }
+        try FileManager.default.copyItem(at: source, to: staging)
+        try Task.checkCancellation()
+        try FileManager.default.moveItem(at: staging, to: destination)
     }
 
     private static func trash(_ url: URL) throws -> URL? {
@@ -449,7 +510,10 @@ struct TransferExecutionService: Sendable {
             try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
             return resultingURL as URL?
         } catch {
-            throw TransferPlanError.trashUnavailable(url)
+            throw CocoaError(.fileWriteUnknown, userInfo: [
+                NSURLErrorKey: url, NSUnderlyingErrorKey: error,
+                NSLocalizedDescriptionKey: TransferPlanError.trashUnavailable(url).localizedDescription + "\n" + error.localizedDescription,
+            ])
         }
     }
 }

@@ -4,10 +4,11 @@ import SwiftUI
 @main
 struct QuadFinderApp: App {
     @StateObject private var workspace = WorkspaceStore()
+    @StateObject private var transferPlanWindows = TransferPlanWindows()
 
     var body: some Scene {
         Window("QuadFinder", id: "main") {
-            ContentView()
+            ContentView(transferPlanWindows: transferPlanWindows)
                 .environmentObject(workspace)
         }
         .windowStyle(.titleBar)
@@ -15,13 +16,13 @@ struct QuadFinderApp: App {
         .commands {
             CommandGroup(replacing: .undoRedo) {
                 Button(L10n.tr("取り消す")) {
-                    if !AppCommandRouting.sendTextAction(Selector(("undo:"))) {
+                    if !AppCommandRouting.sendTextAction(Selector(("undo:"))), AppCommandRouting.workspaceCommandsAllowed {
                         workspace.undoLastFileOperation()
                     }
                 }
                     .keyboardShortcut("z", modifiers: [.command])
                 Button(L10n.tr("やり直す")) {
-                    if !AppCommandRouting.sendTextAction(Selector(("redo:"))) {
+                    if !AppCommandRouting.sendTextAction(Selector(("redo:"))), AppCommandRouting.workspaceCommandsAllowed {
                         workspace.redoLastFileOperation()
                     }
                 }
@@ -32,31 +33,34 @@ struct QuadFinderApp: App {
             }
             CommandGroup(replacing: .pasteboard) {
                 Button(L10n.tr("コピー")) {
-                    if !AppCommandRouting.sendTextAction(#selector(NSText.copy(_:))) {
+                    if !AppCommandRouting.sendTextAction(#selector(NSText.copy(_:))), AppCommandRouting.workspaceCommandsAllowed {
                         workspace.copySelectionToClipboard(cut: false)
                     }
                 }
                     .keyboardShortcut("c", modifiers: [.command])
                 Button(L10n.tr("カット")) {
-                    if !AppCommandRouting.sendTextAction(#selector(NSText.cut(_:))) {
+                    if !AppCommandRouting.sendTextAction(#selector(NSText.cut(_:))), AppCommandRouting.workspaceCommandsAllowed {
                         workspace.copySelectionToClipboard(cut: true)
                     }
                 }
                     .keyboardShortcut("x", modifiers: [.command])
                 Button(L10n.tr("貼り付け")) {
-                    if !AppCommandRouting.sendTextAction(#selector(NSText.paste(_:))) {
+                    if !AppCommandRouting.sendTextAction(#selector(NSText.paste(_:))), AppCommandRouting.workspaceCommandsAllowed {
                         workspace.preparePasteFromClipboard()
                     }
                 }
                     .keyboardShortcut("v", modifiers: [.command])
                 Divider()
-                Button(L10n.tr("クイックルック")) { workspace.quickLookSelection() }
-                    .keyboardShortcut(.space, modifiers: [])
-                Button(L10n.tr("ゴミ箱に入れる")) { workspace.moveSelectionToTrash() }
+                Button(L10n.tr("クイックルック")) {
+                    if AppCommandRouting.workspaceCommandsAllowed { workspace.quickLookSelection() }
+                }
+                Button(L10n.tr("ゴミ箱に入れる")) {
+                    if AppCommandRouting.workspaceCommandsAllowed { workspace.moveSelectionToTrash() }
+                }
                     .keyboardShortcut(.delete, modifiers: [.command])
                 Divider()
                 Button(L10n.tr("すべてを選択")) {
-                    if !AppCommandRouting.sendSelectAllToFirstResponder() {
+                    if !AppCommandRouting.sendSelectAllToFirstResponder(), AppCommandRouting.workspaceCommandsAllowed {
                         NotificationCenter.default.post(name: .quadFinderSelectAllInActivePane, object: nil)
                     }
                 }
@@ -109,10 +113,12 @@ struct QuadFinderApp: App {
                 }
                 .keyboardShortcut(.return, modifiers: [.control, .option])
                 Divider()
-                Button(L10n.tr("選択項目を他ペインへコピー")) { workspace.prepareExplicitTransfer(kind: .copy) }
-                    .keyboardShortcut(KeyEquivalent(Character("\u{F708}")), modifiers: [])
-                Button(L10n.tr("選択項目を他ペインへ移動")) { workspace.prepareExplicitTransfer(kind: .move) }
-                    .keyboardShortcut(KeyEquivalent(Character("\u{F709}")), modifiers: [])
+                Button(L10n.tr("選択項目を他ペインへコピー")) {
+                    if AppCommandRouting.workspaceCommandsAllowed { workspace.prepareExplicitTransfer(kind: .copy) }
+                }
+                Button(L10n.tr("選択項目を他ペインへ移動")) {
+                    if AppCommandRouting.workspaceCommandsAllowed { workspace.prepareExplicitTransfer(kind: .move) }
+                }
             }
         }
     }
@@ -120,6 +126,8 @@ struct QuadFinderApp: App {
 
 @MainActor
 enum AppCommandRouting {
+    static var workspaceCommandsAllowed: Bool { !(NSApp.keyWindow is TransferPlanWindow) }
+
     static func isTextInput(_ responder: NSResponder?) -> Bool {
         responder is NSTextView || responder is NSTextField
     }

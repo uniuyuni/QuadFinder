@@ -2,9 +2,9 @@ import SwiftUI
 
 struct PaneGridView: View {
     @EnvironmentObject private var workspace: WorkspaceStore
-    // The visible divider is intentionally subtle.  The cursor communicates the
-    // larger interaction affordance without drawing a heavy gutter between panes.
-    private let dividerThickness: CGFloat = DividerMetrics.visibleThickness
+    // Reserve the entire pointer target in layout so AppKit can hit-test it.
+    // Only the center of that target is drawn as a divider.
+    private let dividerThickness: CGFloat = DividerMetrics.pointerHitThickness
 
     var body: some View {
         GeometryReader { geometry in
@@ -16,7 +16,7 @@ struct PaneGridView: View {
                 layout(in: geometry.size)
             }
         }
-        .background(Color(nsColor: .separatorColor))
+        .background(Color(nsColor: .controlBackgroundColor))
     }
 
     @ViewBuilder
@@ -80,6 +80,7 @@ struct PaneGridView: View {
                 horizontalHandle(containerHeight: size.height)
                 pane(ids[1])
             }
+            .frame(width: max(1, size.width * workspace.state.verticalRatio - dividerThickness / 2))
             verticalHandle(containerWidth: size.width)
             pane(ids[2])
         }
@@ -104,6 +105,7 @@ struct PaneGridView: View {
                 verticalHandle(containerWidth: size.width)
                 pane(ids[1])
             }
+            .frame(height: max(1, size.height * workspace.state.horizontalRatio - dividerThickness / 2))
             horizontalHandle(containerHeight: size.height)
             pane(ids[2])
         }
@@ -164,19 +166,17 @@ struct DividerHandle: View {
     let reset: () -> Void
 
     var body: some View {
-        Rectangle()
-            .fill(Color(nsColor: .separatorColor))
-            .overlay {
-                DividerInteractionView(
-                    axis: axis, ratio: ratio, containerExtent: containerExtent,
-                    changed: changed, reset: reset
-                )
-                // This overlay extends outside the 2pt layout slot. It keeps a
-                // 10pt pointer target while the visible/layout divider remains 2pt.
-                .frame(
-                    width: axis == .horizontal ? DividerMetrics.pointerHitThickness : nil,
-                    height: axis == .vertical ? DividerMetrics.pointerHitThickness : nil
-                )
+        DividerInteractionView(
+            axis: axis, ratio: ratio, containerExtent: containerExtent, changed: changed, reset: reset
+        )
+            .background {
+                Rectangle()
+                    .fill(Color(nsColor: .separatorColor))
+                    .frame(
+                        width: axis == .horizontal ? DividerMetrics.visibleThickness : nil,
+                        height: axis == .vertical ? DividerMetrics.visibleThickness : nil
+                    )
+                    .allowsHitTesting(false)
             }
             .accessibilityLabel(L10n.tr(axis == .horizontal ? "縦ディバイダ" : "横ディバイダ"))
             .accessibilityAdjustableAction { direction in

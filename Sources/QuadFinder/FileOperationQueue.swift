@@ -15,7 +15,7 @@ enum FileOperationStatus: String, Codable, Sendable {
 
 struct FileOperationJob: Identifiable, Sendable {
     let id: UUID
-    let operation: PendingFileOperation
+    var operation: PendingFileOperation
     let enqueuedAt: Date
     var status: FileOperationStatus
     var errorMessage: String?
@@ -54,6 +54,7 @@ final class FileOperationQueue: ObservableObject {
     private var stopRequests: Set<UUID> = []
     private let cutMarkerClearer: @MainActor (ClipboardCutReceipt) -> Void
     private let history: OperationHistoryStore?
+    var failureHandler: (@MainActor (PendingFileOperation, Error, Bool) -> PendingFileOperation?)?
 
     init(
         fileSystem: any FileOperating = FileSystemService(),
@@ -174,25 +175,34 @@ final class FileOperationQueue: ObservableObject {
             } catch let partial as PartialOperationFailure {
                 commit(partial.outcome, for: operation, partial: true)
                 if partial.outcome.completedItems > 0 { postDirectoryChanges(for: operation) }
-                update(id) {
-                    if stopRequests.contains(id) { $0.status = .stopped }
-                    else if partial.underlying is CancellationError { $0.status = .cancelled }
-                    else {
-                        $0.status = .failed
-                        $0.errorMessage = partial.localizedDescription
-                    }
+                if stopRequests.contains(id) || partial.underlying is CancellationError {
+                    update(id) { $0.status = stopRequests.contains(id) ? .stopped : .cancelled }
+                } else {
+                    recordFailure(id, operation: operation, error: partial,
+                                  committed: partial.outcome.completedItems > 0 || !partial.outcome.historySteps.isEmpty)
                 }
             } catch is CancellationError {
                 update(id) { $0.status = stopRequests.contains(id) ? .stopped : .cancelled }
             } catch {
-                update(id) {
-                    $0.status = .failed
-                    $0.errorMessage = error.localizedDescription
-                }
+                recordFailure(id, operation: operation, error: error, committed: false)
             }
             runningTask = nil
             runningJobID = nil
             stopRequests.remove(id)
+        }
+    }
+
+    private func recordFailure(_ id: UUID, operation: PendingFileOperation, error: Error, committed: Bool) {
+        let retry = failureHandler?(operation, error, committed)
+        update(id) {
+            if let retry {
+                $0.operation = retry
+                $0.status = .queued
+                $0.progress = nil
+            } else {
+                $0.status = .failed
+                $0.errorMessage = error.localizedDescription
+            }
         }
     }
 

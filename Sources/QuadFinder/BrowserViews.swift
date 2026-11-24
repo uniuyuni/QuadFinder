@@ -79,7 +79,7 @@ final class ColumnBrowserModel: ObservableObject {
         }
     }
 
-    func select(_ item: FileItem, in levelIndex: Int, bookmark: Data?) {
+    func select(_ item: FileItem, in levelIndex: Int, bookmark: Data?, showsHiddenFiles: Bool = false) {
         guard levels.indices.contains(levelIndex) else { return }
         levels[levelIndex].selectedURL = item.url
         if levels.count > levelIndex + 1 { levels = Array(levels.prefix(levelIndex + 1)) }
@@ -97,7 +97,7 @@ final class ColumnBrowserModel: ObservableObject {
             }
             defer { if started { scope?.stopAccessingSecurityScopedResource() } }
             let children = try? await fileSystem.listDirectory(
-                item.url, showsHiddenFiles: false, bypassCache: true
+                item.url, showsHiddenFiles: showsHiddenFiles, bypassCache: true
             )
             guard !Task.isCancelled, levels.indices.contains(levelIndex),
                   levels[levelIndex].selectedURL == item.url else { return }
@@ -163,6 +163,7 @@ struct ColumnFileView: View {
     let rootURL: URL
     let items: [FileItem]
     let showsHiddenFiles: Bool
+    let sortDescriptor: FileSortDescriptor
     @Binding var selection: Set<URL>
     let bookmark: Data?
     let open: (FileItem) -> Void
@@ -197,13 +198,13 @@ struct ColumnFileView: View {
 
     private func column(_ level: ColumnLevel, index: Int) -> some View {
         NativeFileTableView(
-            paneID: paneID, currentDirectory: level.directoryURL, items: level.items,
+            paneID: paneID, currentDirectory: level.directoryURL, items: sortDescriptor.sorted(level.items),
             selection: Binding(
                 get: { selection.intersection(Set(level.items.map(\.url))) },
                 set: { urls in
                     guard let url = urls.first, let item = level.items.first(where: { $0.url == url }) else { return }
                     selection = [url]
-                    model.select(item, in: index, bookmark: bookmark)
+                    model.select(item, in: index, bookmark: bookmark, showsHiddenFiles: showsHiddenFiles)
                 }
             ),
             activate: activate, open: open, receiveDrop: receiveDrop, trashDropped: trashDropped,

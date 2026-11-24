@@ -116,6 +116,9 @@ final class WorkspaceStore: ObservableObject {
             self.error = UserFacingError(title: L10n.tr("状態を復元できませんでした"), message: error.localizedDescription)
         }
         directoryMonitor.update(urls: Set(state.panes.map(\.currentURL)))
+        self.operationQueue.failureHandler = { [weak self] operation, error, committed in
+            self?.handleTransferFailure(operation, error: error, committed: committed)
+        }
         DragModifierTracker.shared.start()
     }
 
@@ -679,7 +682,7 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
-    private func requestFolderGrant(
+    func requestFolderGrant(
         covering requestedURLs: [URL], initialURL: URL?, message: String
     ) -> (url: URL, bookmark: Data?)? {
         let panel = NSOpenPanel()
@@ -699,12 +702,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     private func isPermissionFailure(_ error: Error) -> Bool {
-        let value = error as NSError
-        if value.domain == NSPOSIXErrorDomain, value.code == Int(EACCES) || value.code == Int(EPERM) { return true }
-        if value.domain == NSCocoaErrorDomain,
-           value.code == CocoaError.fileReadNoPermission.rawValue || value.code == CocoaError.fileWriteNoPermission.rawValue { return true }
-        if let underlying = value.userInfo[NSUnderlyingErrorKey] as? Error { return isPermissionFailure(underlying) }
-        return false
+        FileAccessFailure.isPermissionDenied(error)
     }
 
     func performPendingDrop(as kind: FileOperationKind) {
@@ -789,6 +787,10 @@ final class WorkspaceStore: ObservableObject {
     func applyPaneSet(_ id: UUID) {
         guard var restored = paneSets.sets.first(where: { $0.id == id })?.workspace else { return }
         restored.normalize()
+        linkGeneration = UUID()
+        linkEventTokens.removeAll()
+        linkTasks.forEach { $0.cancel() }
+        linkTasks.removeAll()
         state = restored
         recentlyClosedPane = nil
         reloadQuickLookForActivePane()
@@ -863,7 +865,16 @@ final class WorkspaceStore: ObservableObject {
             queue: operationQueue,
             sourcePaneID: sourcePaneID,
             targetPaneID: targetPaneID,
-            clipboardCutReceipt: clipboardCutReceipt
+            clipboardCutReceipt: clipboardCutReceipt,
+            recoverAccess: { [weak self] request, error in
+                guard let bookmarks = self?.requestTransferAccess(
+                    sourceURLs: request.sourceURLs, targetURL: request.targetDirectoryURL,
+                    sourcePaneID: sourcePaneID, targetPaneID: targetPaneID, cause: error
+                ) else { return nil }
+                return TransferPlanRequest(kind: request.kind, sourceURLs: request.sourceURLs,
+                    targetDirectoryURL: request.targetDirectoryURL, sourceAccessBookmark: bookmarks.source,
+                    targetAccessBookmark: bookmarks.target)
+            }
         )
     }
 

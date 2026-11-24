@@ -182,36 +182,31 @@ extension WorkspaceStore {
     func confirmPendingTrash() {
         guard let request = pendingTrash else { return }
         pendingTrash = nil
-        do {
-            var scope: URL?
-            if AppSecurityEnvironment.current.isSandboxed, let bookmark = request.accessBookmark {
-                scope = try? FileSystemService.resolveBookmark(bookmark)
-                if scope == nil || !request.urls.allSatisfy({ SecurityScopeAccess().contains(scopeURL: scope!, requestedURL: $0) }) ||
-                    scope!.startAccessingSecurityScopedResource() != true {
-                    scope = nil
+        let directories = Array(Set(request.urls.map { $0.deletingLastPathComponent() }))
+        var completed = 0
+        performFileAction(title: L10n.tr("ゴミ箱へ移動できません"), directories: directories,
+                          requestedURLs: request.urls, paneID: activePane?.id, bookmark: request.accessBookmark,
+                          canRetry: { completed == 0 }) { bookmark in
+            @MainActor func record(_ outcome: OperationOutcome, partial: Bool) {
+                completed = outcome.completedItems
+                guard completed > 0 else { return }
+                let summary = partial ? "%lld項目をゴミ箱へ移動（一部完了）" : "%lld項目をゴミ箱へ移動"
+                let reason = outcome.historySteps.compactMap(\.undoabilityReason).first
+                operationHistory.record(.init(kind: .trash, summary: L10n.format(summary, Int64(completed)),
+                    steps: outcome.historySteps, itemCount: completed, sourceBookmark: bookmark, targetBookmark: bookmark,
+                    undoable: reason == nil, reason: reason))
+                for directory in directories {
+                    NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: directory)
                 }
             }
-            defer { scope?.stopAccessingSecurityScopedResource() }
-            let outcome = try FinderActionService().moveToTrashRecording(request.urls)
-            let allRestorable = outcome.historySteps.allSatisfy { $0.undoabilityReason == nil }
-            operationHistory.record(.init(kind: .trash, summary: L10n.format("%lld項目をゴミ箱へ移動", Int64(outcome.completedItems)), steps: outcome.historySteps,
-                                          itemCount: outcome.completedItems,
-                                          sourceBookmark: request.accessBookmark, targetBookmark: request.accessBookmark, undoable: allRestorable,
-                                          reason: allRestorable ? nil : L10n.tr("OSからゴミ箱内の復元URLを取得できませんでした")))
-            for directory in Set(request.urls.map { $0.deletingLastPathComponent() }) {
-                NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: directory)
+            do {
+                record(try FinderActionService().moveToTrashRecording(request.urls), partial: false)
+                if let pane = activePane { setSelection([], in: pane.id) }
+            } catch let partial as PartialOperationFailure {
+                record(partial.outcome, partial: true)
+                throw partial.underlying
             }
-            if let pane = activePane { setSelection([], in: pane.id) }
-        } catch let partial as PartialOperationFailure {
-            if !partial.outcome.historySteps.isEmpty {
-                let reason = partial.outcome.historySteps.compactMap(\.undoabilityReason).first
-                operationHistory.record(.init(kind: .trash, summary: L10n.format("%lld項目をゴミ箱へ移動（一部完了）", Int64(partial.outcome.completedItems)),
-                    steps: partial.outcome.historySteps, itemCount: partial.outcome.completedItems,
-                    sourceBookmark: request.accessBookmark, targetBookmark: request.accessBookmark,
-                    undoable: reason == nil, reason: reason))
-            }
-            report(L10n.tr("ゴミ箱へ移動できません"), error: partial.underlying)
-        } catch { report(L10n.tr("ゴミ箱へ移動できません"), error: error) }
+        }
     }
 }
 
@@ -526,16 +521,73 @@ struct GetInfoSheet: View {
                 }
             }
             List(model.items) { item in
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 8) {
                     Label(item.url.lastPathComponent, systemImage: item.isDirectory ? "folder" : "doc")
-                    Text(item.url.path).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                    Text(L10n.format("種類: %1$@　サイズ: %2$@　アクセス権: %3$@", item.kind, item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—", item.permissions))
-                        .font(.caption)
-                    Text(L10n.format("作成: %1$@　変更: %2$@", item.created?.formatted(date: .numeric, time: .standard) ?? "—", item.modified?.formatted(date: .numeric, time: .standard) ?? "—"))
-                        .font(.caption)
+                        .font(.headline)
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
+                        GridRow(alignment: .top) {
+                            Text(L10n.tr("場所")).foregroundStyle(.secondary)
+                            SelectablePathView(path: item.url.path)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .frame(height: 28)
+                        }
+                        infoRow("種類", item.kind)
+                        infoRow("サイズ", item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—")
+                        infoRow("アクセス権", item.permissions)
+                        infoRow("作成日時", item.created?.formatted(date: .numeric, time: .standard) ?? "—")
+                        infoRow("変更日時", item.modified?.formatted(date: .numeric, time: .standard) ?? "—")
+                    }.font(.caption)
                 }
+                .textSelection(.enabled)
+                .padding(.vertical, 6)
             }
         }.padding().frame(minWidth: 520, minHeight: 320)
+    }
+
+    private func infoRow(_ label: String, _ value: String) -> some View {
+        GridRow(alignment: .top) {
+            Text(L10n.tr(label)).foregroundStyle(.secondary)
+            Text(value).frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+}
+
+struct SelectablePathView: NSViewRepresentable {
+    let path: String
+    var accessibilityLabel = L10n.tr("場所")
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.drawsBackground = false
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.scrollerStyle = .legacy
+        scroll.horizontalScroller?.controlSize = .small
+
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 1, height: 16))
+        view.isEditable = false
+        view.isSelectable = true
+        view.isRichText = false
+        view.drawsBackground = false
+        view.textContainerInset = .zero
+        view.textContainer?.lineFragmentPadding = 0
+        view.textContainer?.widthTracksTextView = false
+        view.textContainer?.containerSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        view.setAccessibilityLabel(accessibilityLabel)
+        scroll.documentView = view
+        return scroll
+    }
+
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        guard let view = scroll.documentView as? NSTextView, view.string != path,
+              let layout = view.layoutManager, let container = view.textContainer else { return }
+        view.string = path
+        layout.ensureLayout(for: container)
+        let size = layout.usedRect(for: container).size
+        view.setFrameSize(NSSize(width: max(1, ceil(size.width) + 1), height: max(16, ceil(size.height))))
+        scroll.contentView.scroll(to: .zero)
+        scroll.reflectScrolledClipView(scroll.contentView)
     }
 }
 

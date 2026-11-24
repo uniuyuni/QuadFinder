@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @MainActor
@@ -13,30 +14,38 @@ final class TransferPlanController: ObservableObject, Identifiable {
     }
 
     let id = UUID()
-    let request: TransferPlanRequest
+    private(set) var request: TransferPlanRequest
     @Published var policy: TransferConflictPolicy = .newerOnly
     @Published var plan: TransferExecutionPlan?
+    @Published var inspectedActionID: UUID?
     @Published private(set) var state: State = .loading
+    @Published private(set) var accessError: (any Error)?
     private let planner = TransferPlanningService()
     private let queue: FileOperationQueue
     private let sourcePaneID: UUID?
     private let targetPaneID: UUID
     private let clipboardCutReceipt: ClipboardCutReceipt?
+    private let recoverAccess: (@MainActor (TransferPlanRequest, Error) -> TransferPlanRequest?)?
     private var task: Task<Void, Never>?
     private var submittedJobID: UUID?
+
+    var isSubmitted: Bool { state == .queued || state == .executing }
+    var inspectedAction: TransferPlanAction? { plan?.actions.first { $0.id == inspectedActionID } }
 
     init(
         request: TransferPlanRequest,
         queue: FileOperationQueue,
         sourcePaneID: UUID?,
         targetPaneID: UUID,
-        clipboardCutReceipt: ClipboardCutReceipt?
+        clipboardCutReceipt: ClipboardCutReceipt?,
+        recoverAccess: (@MainActor (TransferPlanRequest, Error) -> TransferPlanRequest?)? = nil
     ) {
         self.request = request
         self.queue = queue
         self.sourcePaneID = sourcePaneID
         self.targetPaneID = targetPaneID
         self.clipboardCutReceipt = clipboardCutReceipt
+        self.recoverAccess = recoverAccess
         rebuild()
     }
 
@@ -45,6 +54,7 @@ final class TransferPlanController: ObservableObject, Identifiable {
     func rebuild() {
         task?.cancel()
         submittedJobID = nil
+        accessError = nil
         state = .loading
         let request = request
         let policy = policy
@@ -54,13 +64,21 @@ final class TransferPlanController: ObservableObject, Identifiable {
                 let plan = try await planner.makePlan(request, policy: policy)
                 guard !Task.isCancelled, let self, self.policy == policy else { return }
                 self.plan = plan
+                self.inspectedActionID = plan.actions.first?.id
                 self.state = .ready
             } catch is CancellationError {
             } catch {
-                guard let self else { return }
+                guard !Task.isCancelled, let self else { return }
+                if FileAccessFailure.isPermissionDenied(error) { self.accessError = error }
                 self.state = .failed(error.localizedDescription)
             }
         }
+    }
+
+    func authorizeAndRebuild() {
+        guard let accessError, let authorized = recoverAccess?(request, accessError) else { return }
+        request = authorized
+        rebuild()
     }
 
     func setSelected(_ selected: Bool, actionID: UUID) {
@@ -69,7 +87,7 @@ final class TransferPlanController: ObservableObject, Identifiable {
     }
 
     func executeConfirmed() {
-        guard var plan else { return }
+        guard state == .ready, var plan, !plan.selectedActions.isEmpty else { return }
         plan.confirmationStage = 2
         let confirmedPlan = plan
         let operation = PendingFileOperation(
@@ -110,27 +128,25 @@ final class TransferPlanController: ObservableObject, Identifiable {
     }
 
     func cancel() {
-        if let submittedJobID { queue.cancel(submittedJobID) }
+        if isSubmitted, let submittedJobID { queue.cancel(submittedJobID) }
         else { task?.cancel() }
     }
 }
 
-struct TransferPlanSheet: View {
+struct TransferPlanView: View {
     @ObservedObject var controller: TransferPlanController
-    @Environment(\.dismiss) private var dismiss
+    let close: () -> Void
     @State private var showsFinalConfirmation = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text(L10n.format("比較%@", controller.request.kind.localizedTitle)).font(.title2.bold())
-                Spacer()
                 Picker(L10n.tr("処理"), selection: $controller.policy) {
                     ForEach(TransferConflictPolicy.allCases, id: \.self) { Text($0.localizedTitle).tag($0) }
                 }
                 .frame(width: 230)
                 .onChange(of: controller.policy) { _, _ in controller.rebuild() }
-                .disabled(isSubmitted)
+                .disabled(controller.isSubmitted)
             }
             Text(policyExplanation)
                 .font(.callout).foregroundStyle(.secondary)
@@ -141,20 +157,28 @@ struct TransferPlanSheet: View {
                 case .loading:
                     ProgressView(L10n.tr("比較しています…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 case .failed(let message):
-                    ContentUnavailableView(L10n.tr("プランを作成または実行できませんでした"), systemImage: "exclamationmark.triangle", description: Text(message))
+                    ContentUnavailableView {
+                        Label(L10n.tr("プランを作成または実行できませんでした"), systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(controller.accessError == nil ? message : message + "\n\n" + FileAccessFailure.guidance)
+                    } actions: {
+                        if controller.accessError != nil {
+                            Button(L10n.tr("アクセスを許可…")) { controller.authorizeAndRebuild() }
+                        }
+                    }
                 case .completed:
                     ContentUnavailableView(L10n.tr("完了しました"), systemImage: "checkmark.circle")
                 case .cancelled:
                     ContentUnavailableView(L10n.tr("キャンセルしました"), systemImage: "xmark.circle")
                 case .ready, .queued, .executing:
                     actionList
+                    pathDetails
                 }
             }
             footer
         }
         .padding(20)
-        .frame(minWidth: 760, idealWidth: 900, minHeight: 500, idealHeight: 620)
-        .interactiveDismissDisabled(isSubmitted)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .confirmationDialog(
             L10n.tr("選択したファイル操作を実行しますか？"),
             isPresented: $showsFinalConfirmation,
@@ -184,14 +208,14 @@ struct TransferPlanSheet: View {
     }
 
     private var actionList: some View {
-        Table(controller.plan?.actions ?? []) {
+        Table(controller.plan?.actions ?? [], selection: $controller.inspectedActionID) {
             TableColumn(L10n.tr("実行")) { action in
                 Toggle(L10n.tr(""), isOn: Binding(
                     get: { action.isSelected },
                     set: { controller.setSelected($0, actionID: action.id) }
                 ))
                 .labelsHidden()
-                .disabled(!action.kind.isExecutable || isSubmitted)
+                .disabled(!action.kind.isExecutable || controller.isSubmitted)
             }.width(45)
             TableColumn(L10n.tr("操作")) { action in
                 Label(action.kind.localizedTitle, systemImage: icon(for: action.kind))
@@ -207,13 +231,25 @@ struct TransferPlanSheet: View {
             }
         }
         .overlay {
-            if isSubmitted {
+            if controller.isSubmitted {
                 ZStack {
                     Color.black.opacity(0.08)
                     ProgressView(L10n.tr(controller.state == .queued ? "キューで待機しています…" : "実行しています…"))
                 }
             }
         }
+    }
+
+    private var pathDetails: some View {
+        let move = controller.request.kind == .move
+        let action = controller.inspectedAction
+        return Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 2) {
+            TransferPlanPathRow(label: L10n.tr(move ? "移動元" : "コピー元"), url: action?.sourceURL)
+            TransferPlanPathRow(label: L10n.tr(move ? "移動先" : "コピー先"), url: action?.targetURL)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private var footer: some View {
@@ -223,12 +259,12 @@ struct TransferPlanSheet: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
-            if controller.state == .failed("") || isFailed {
+            if isFailed {
                 Button(L10n.tr("再比較")) { controller.rebuild() }
             }
-            Button(L10n.tr(isSubmitted ? "処理をキャンセル" : (controller.state == .completed ? "閉じる" : "キャンセル"))) {
-                if isSubmitted { controller.cancel() }
-                else { controller.cancel(); dismiss() }
+            Button(L10n.tr(controller.isSubmitted ? "処理をキャンセル" : (controller.state == .completed ? "閉じる" : "キャンセル"))) {
+                if controller.isSubmitted { controller.cancel() }
+                else { close() }
             }
             if controller.state == .ready {
                 Button(L10n.tr("実行…")) { showsFinalConfirmation = true }
@@ -241,10 +277,6 @@ struct TransferPlanSheet: View {
     private var isFailed: Bool {
         if case .failed = controller.state { return true }
         return false
-    }
-
-    private var isSubmitted: Bool {
-        controller.state == .queued || controller.state == .executing
     }
 
     private var actionSummary: some View {
@@ -274,8 +306,10 @@ struct TransferPlanSheet: View {
             L10n.tr("ターゲットにない項目だけを追加します。同名フォルダは中身を再帰的に統合し、既存項目は変更しません。")
         case .newerOnly:
             L10n.tr("同名フォルダは中身を再帰的に統合し、コピー元の更新日時が新しいファイルだけを上書きします。")
+        case .differentContents:
+            L10n.tr("同名フォルダは中身を統合し、バイト単位の比較で内容が異なる通常ファイルだけを上書きします。")
         case .replace:
-            L10n.tr("同名のファイルまたはフォルダ全体を置き換えます。置換前の項目はゴミ箱へ移動します。")
+            L10n.tr("同名フォルダは中身を統合します。上書き前の項目はゴミ箱へ移動し、同名フォルダと競合するファイルは名前を変更します。")
         case .synchronize:
             L10n.tr("同名フォルダを再帰的に統合し、ターゲットだけにある項目をゴミ箱へ移してコピー元と一致させます。")
         case .autoRename:
@@ -298,5 +332,37 @@ struct TransferPlanSheet: View {
         case .skip: "minus.circle"
         case .autoRename: "character.cursor.ibeam"
         }
+    }
+}
+
+struct TransferPlanPathRow: View {
+    let label: String
+    let url: URL?
+
+    var body: some View {
+        GridRow {
+            Text(label)
+                .foregroundStyle(.secondary)
+            Group {
+                if let url {
+                    SelectablePathView(path: url.path, accessibilityLabel: label)
+                } else {
+                    Text("—").foregroundStyle(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28, alignment: .leading)
+            Button(L10n.tr("パスをコピー")) {
+                copyPath(to: .general)
+            }
+            .accessibilityLabel(L10n.format("%@のパスをコピー", label))
+            .disabled(url == nil)
+        }
+        .font(.caption)
+    }
+
+    func copyPath(to pasteboard: NSPasteboard) {
+        guard let url else { return }
+        pasteboard.clearContents()
+        pasteboard.setString(url.path, forType: .string)
     }
 }

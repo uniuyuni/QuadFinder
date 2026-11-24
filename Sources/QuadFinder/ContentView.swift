@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ContentView: View {
+    let transferPlanWindows: TransferPlanWindows
     @EnvironmentObject private var workspace: WorkspaceStore
     @State private var showsPaneSets = false
     @State private var showsPaneLinks = false
@@ -23,19 +24,10 @@ struct ContentView: View {
                             bookmark: favorite.bookmark
                         )
                     }, openRecent: { recent in
-                        guard FileManager.default.fileExists(atPath: recent.url.path) else {
-                            workspace.report(L10n.tr("履歴項目を開けません"), error: CocoaError(.fileNoSuchFile))
-                            return
-                        }
-                        var scope: URL?
-                        if AppSecurityEnvironment.current.isSandboxed, let bookmark = recent.bookmark,
-                           let resolved = try? FileSystemService.resolveBookmark(bookmark),
-                           resolved.startAccessingSecurityScopedResource() { scope = resolved }
-                        defer { scope?.stopAccessingSecurityScopedResource() }
                         if recent.kind == .folder {
                             workspace.navigate(paneID: workspace.state.activePaneID, to: recent.url, bookmark: recent.bookmark)
-                        } else if !NSWorkspace.shared.open(recent.url) {
-                            workspace.report(L10n.tr("履歴項目を開けません"), error: CocoaError(.fileReadUnknown))
+                        } else {
+                            workspace.openFile(recent.url, bookmark: recent.bookmark, paneID: workspace.state.activePaneID)
                         }
                     })
                     .frame(width: sidebarStore.width)
@@ -82,8 +74,12 @@ struct ContentView: View {
         .sheet(item: $workspace.pendingTransfer) { transfer in
             TransferTargetSheet(transfer: transfer).environmentObject(workspace)
         }
-        .sheet(item: $workspace.transferPlanner) { controller in
-            TransferPlanSheet(controller: controller)
+        .onChange(of: workspace.transferPlanner?.id, initial: true) { _, _ in
+            guard let plan = workspace.transferPlanner else { return }
+            let id = plan.id
+            transferPlanWindows.present(plan) { [weak workspace] in
+                if workspace?.transferPlanner?.id == id { workspace?.transferPlanner = nil }
+            }
         }
         .sheet(isPresented: $showsPaneSets) {
             PaneSetSheet().environmentObject(workspace)

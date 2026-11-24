@@ -63,7 +63,10 @@ struct OperationOutcome: Equatable, Sendable {
 struct PartialOperationFailure: LocalizedError, @unchecked Sendable {
     let outcome: OperationOutcome
     let underlying: Error
-    var errorDescription: String? { underlying.localizedDescription }
+    var errorDescription: String? {
+        guard outcome.completedItems > 0 else { return underlying.localizedDescription }
+        return L10n.format("%1$lld項目を完了した後に失敗しました: %2$@", Int64(outcome.completedItems), underlying.localizedDescription)
+    }
 }
 
 extension FileOperating {
@@ -191,16 +194,15 @@ struct FileSystemService: FileOperating, Sendable {
                 return try await Self.executeSync(syncPlan, progress: progress)
             }
             guard !operation.sourceURLs.isEmpty else { throw FileSystemError.noSources }
-            var isDirectory: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: operation.targetDirectoryURL.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            let canonicalTargetDirectory = operation.targetDirectoryURL.resolvingSymlinksInPath().standardizedFileURL
+            guard try TransferPlanningService.checkedFingerprint(canonicalTargetDirectory)?.isDirectory == true else {
                 throw FileSystemError.destinationNotDirectory(operation.targetDirectoryURL)
             }
-            let canonicalTargetDirectory = operation.targetDirectoryURL.resolvingSymlinksInPath().standardizedFileURL
             var planned: [(source: URL, target: URL)] = []
             var plannedTargets = Set<URL>()
             for source in operation.sourceURLs {
                 try Task.checkCancellation()
-                guard FileManager.default.fileExists(atPath: source.path) else {
+                guard try TransferPlanningService.checkedFingerprint(source) != nil else {
                     throw FileSystemError.sourceUnavailable(source)
                 }
                 let canonicalSource = source.resolvingSymlinksInPath().standardizedFileURL
@@ -209,14 +211,24 @@ struct FileSystemService: FileOperating, Sendable {
                     throw FileSystemError.sourceInsideDestination(source)
                 }
                 guard plannedTargets.insert(target).inserted,
-                      !FileManager.default.fileExists(atPath: target.path) else {
+                      try TransferPlanningService.checkedFingerprint(target) == nil else {
                     throw FileSystemError.destinationConflict(target)
                 }
                 planned.append((source, target))
             }
             let totals = try Self.measure(planned.map(\.source))
+            if operation.kind == .copy {
+                try Self.checkAvailableSpace(required: totals.bytes, at: canonicalTargetDirectory)
+            } else {
+                let capacitySources = try planned.map(\.source).filter { source in
+                    try !Self.isSameVolume(source.deletingLastPathComponent(), canonicalTargetDirectory)
+                }
+                try Self.checkAvailableSpace(required: try Self.measure(capacitySources).bytes, at: canonicalTargetDirectory)
+            }
             var completedBytes: Int64 = 0
             var completedItems = 0
+            var committedBytes: Int64 = 0
+            var committedItems = 0
             var outcomeSteps: [HistoryStep] = []
             var resultingURLs: [URL] = []
             progress(.init(completedBytes: 0, totalBytes: totals.bytes, completedItems: 0, totalItems: totals.items, currentURL: planned.first?.source))
@@ -243,13 +255,15 @@ struct FileSystemService: FileOperating, Sendable {
                 case .sync: throw SyncSafetyError.previewRequired
                 }
                 resultingURLs.append(item.target)
+                committedBytes = completedBytes
+                committedItems = completedItems
               } catch {
                 // A cancelled in-flight item is rolled back by copyRecursively.  It is
                 // therefore not a partial success even if some bytes were streamed.
                 if error is CancellationError, outcomeSteps.isEmpty, resultingURLs.isEmpty {
                     throw error
                 }
-                throw PartialOperationFailure(outcome: .init(completedBytes: completedBytes, completedItems: completedItems,
+                throw PartialOperationFailure(outcome: .init(completedBytes: committedBytes, completedItems: committedItems,
                                                               resultingURLs: resultingURLs, historySteps: outcomeSteps), underlying: error)
               }
             }
@@ -260,6 +274,26 @@ struct FileSystemService: FileOperating, Sendable {
             try await worker.value
         } onCancel: {
             worker.cancel()
+        }
+    }
+
+    static func isSameVolume(_ source: URL, _ destination: URL) throws -> Bool {
+        let first = try FileManager.default.attributesOfFileSystem(forPath: source.path)[.systemNumber] as? NSNumber
+        let second = try FileManager.default.attributesOfFileSystem(forPath: destination.path)[.systemNumber] as? NSNumber
+        return first != nil && first == second
+    }
+
+    static func checkAvailableSpace(required: Int64, at destination: URL) throws {
+        guard required > 0 else { return }
+        let attributes = try FileManager.default.attributesOfFileSystem(forPath: destination.path)
+        guard let free = (attributes[.systemFreeSize] as? NSNumber)?.int64Value else { return }
+        if required > free { throw TransferPlanError.insufficientSpace(required: required, available: free) }
+    }
+
+    static func removeEmptyDirectory(_ directory: URL) -> Bool {
+        directory.withUnsafeFileSystemRepresentation { path in
+            guard let path else { return false }
+            return rmdir(path) == 0
         }
     }
 
@@ -315,16 +349,18 @@ struct FileSystemService: FileOperating, Sendable {
             // recursive here so cancellation and per-child history/progress
             // semantics are retained.
             if cloneStrategy.canClone(source, target), cloneStrategy.clone(source, target) {
-                try Task.checkCancellation()
                 progress(Int64(values.fileSize ?? 0), 1, source)
                 return
             }
             let staging = target.deletingLastPathComponent().appendingPathComponent(".quadfinder-\(UUID().uuidString).partial")
-            FileManager.default.createFile(atPath: staging.path, contents: nil)
+            let descriptor = open(staging.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+            guard descriptor >= 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSURLErrorKey: target])
+            }
             do {
+                let output = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
                 let input = try FileHandle(forReadingFrom: source)
-                let output = try FileHandle(forWritingTo: staging)
-                defer { try? input.close(); try? output.close() }
+                defer { try? input.close() }
                 while true {
                     try Task.checkCancellation()
                     let data = try input.read(upToCount: 1024 * 1024) ?? Data()
@@ -332,6 +368,7 @@ struct FileSystemService: FileOperating, Sendable {
                     try output.write(contentsOf: data)
                     progress(Int64(data.count), 0, source)
                 }
+                try output.close()
                 try FileManager.default.moveItem(at: staging, to: target)
                 applyMetadata(from: source, to: target)
                 progress(0, 1, source)

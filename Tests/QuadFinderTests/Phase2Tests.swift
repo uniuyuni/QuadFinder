@@ -298,6 +298,13 @@ struct PaneSetStoreTests {
         savedState.panes.append(second)
         savedState.slots[.topRight] = second.id
         savedState.layout = .vertical
+        savedState.verticalRatio = 0.37
+        savedState.horizontalRatio = 0.62
+        savedState.panes[0].viewStyle = .icons
+        savedState.panes[0].showsHiddenFiles = true
+        savedState.panes[0].sortDescriptor = FileSortDescriptor(field: .size, ascending: false, foldersFirst: true)
+        savedState.panes[1].viewStyle = .columns
+        savedState.activePaneID = second.id
         let saved = try paneSets.save(name: "Two panes", workspace: savedState)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data("not-json".utf8).write(to: directory.appendingPathComponent("broken.json"))
@@ -311,8 +318,11 @@ struct PaneSetStoreTests {
             paneSets: paneSets
         )
         store.applyPaneSet(saved.id)
-        #expect(store.state.panes.count == 2)
-        #expect(store.state.layout == .vertical)
+        #expect(store.state == savedState)
+        store.updatePane(id: savedState.panes[0].id) { $0.currentURL = URL(fileURLWithPath: "/tmp/changed") }
+        store.setRatios(vertical: 0.7, horizontal: 0.3)
+        store.applyPaneSet(saved.id)
+        #expect(store.state == savedState)
 
         store.deletePaneSet(saved.id)
         #expect(paneSets.sets.isEmpty)

@@ -38,6 +38,95 @@ struct TransferPlanTests {
         )
     }
 
+    @Test func binaryComparisonSkipsIdenticalFilesButKeepsDifferentFiles() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let source = value.source.appendingPathComponent("same")
+        let target = value.target.appendingPathComponent("same")
+        try Data("abc".utf8).write(to: source)
+        try Data("abc".utf8).write(to: target)
+        let request = request(kind: .copy, source: value.source, target: value.target, names: ["same"])
+        let planner = TransferPlanningService()
+        let identical = try await planner.makePlan(request, policy: .differentContents)
+        #expect(identical.actions.map(\.kind) == [.skip])
+        try Data("abd".utf8).write(to: target)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        for file in [source, target] {
+            try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
+        }
+        let different = try await planner.makePlan(request, policy: .differentContents)
+        #expect(different.actions.map(\.kind) == [.replace])
+    }
+
+    @Test func overwriteMergesFoldersWithoutRemovingDestinationOnlyFiles() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let source = value.source.appendingPathComponent("folder/nested")
+        let target = value.target.appendingPathComponent("folder/nested")
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        try Data("new".utf8).write(to: source.appendingPathComponent("new"))
+        try Data("keep".utf8).write(to: target.appendingPathComponent("keep"))
+        var plan = try await TransferPlanningService().makePlan(
+            request(kind: .copy, source: value.source, target: value.target, names: ["folder"]), policy: .replace)
+        plan.confirmationStage = 2
+        _ = try await TransferExecutionService().execute(plan, allowsOverwrite: true, allowsDelete: true)
+        #expect(try Data(contentsOf: target.appendingPathComponent("new")) == Data("new".utf8))
+        #expect(try Data(contentsOf: target.appendingPathComponent("keep")) == Data("keep".utf8))
+    }
+
+    @Test @MainActor func mergeMoveCanUndoAndRedoNestedDirectories() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let source = value.source.appendingPathComponent("folder/nested")
+        let target = value.target.appendingPathComponent("folder/nested")
+        for directory in [source, target] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let original = source.appendingPathComponent("new")
+        let moved = target.appendingPathComponent("new")
+        let existing = target.appendingPathComponent("keep")
+        try Data("new".utf8).write(to: original)
+        try Data("keep".utf8).write(to: existing)
+
+        var plan = try await TransferPlanningService().makePlan(
+            request(kind: .move, source: value.source, target: value.target, names: ["folder"]), policy: .replace)
+        plan.confirmationStage = 2
+        let outcome = try await TransferExecutionService().execute(plan, allowsOverwrite: true, allowsDelete: false)
+        let history = OperationHistoryStore(fileURL: value.base.appendingPathComponent("operation-history.json"))
+        history.record(.init(kind: .transfer, summary: "move", steps: outcome.historySteps, itemCount: outcome.completedItems))
+
+        #expect(!FileManager.default.fileExists(atPath: source.deletingLastPathComponent().path))
+        #expect(try Data(contentsOf: moved) == Data("new".utf8))
+        try history.undo()
+        #expect(try Data(contentsOf: original) == Data("new".utf8))
+        #expect(!FileManager.default.fileExists(atPath: moved.path))
+        try history.redo()
+        #expect(!FileManager.default.fileExists(atPath: source.deletingLastPathComponent().path))
+        #expect(try Data(contentsOf: moved) == Data("new".utf8))
+        #expect(try Data(contentsOf: existing) == Data("keep".utf8))
+    }
+
+    @Test func capacityPreflightRejectsInsufficientSpaceBeforeWritingAnyFile() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let small = value.source.appendingPathComponent("small")
+        let large = value.source.appendingPathComponent("large")
+        try Data([1]).write(to: small)
+        try Data().write(to: large)
+        let available = try #require(FileManager.default.attributesOfFileSystem(forPath: value.target.path)[.systemFreeSize] as? NSNumber)
+        let handle = try FileHandle(forWritingTo: large)
+        try handle.truncate(atOffset: available.uint64Value + 1_000_000_000)
+        try handle.close()
+        let operation = PendingFileOperation(kind: .copy, sourcePaneID: nil, targetPaneID: UUID(),
+                                             sourceURLs: [small, large], targetDirectoryURL: value.target)
+        await #expect(throws: TransferPlanError.self) {
+            try await FileSystemService().perform(operation)
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: value.target.path).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: small.path))
+    }
+
     @Test func allPoliciesMakeConflictsExplicit() async throws {
         let value = try fixture()
         defer { try? FileManager.default.removeItem(at: value.base) }

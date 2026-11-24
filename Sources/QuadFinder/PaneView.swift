@@ -110,7 +110,8 @@ struct PaneView: View {
                     toggleQuickLook: { toggleQuickLook() },
                     selectAllVisible: {
                         workspace.setSelection(Set(browser.items.map(\.url)), in: paneID)
-                    }
+                    },
+                    transferSelection: { workspace.prepareExplicitTransfer(kind: $0) }
                 )
                 .allowsHitTesting(false)
             }
@@ -311,6 +312,14 @@ struct PaneView: View {
             } description: {
                 Text(error.message)
             } actions: {
+                if browser.needsFolderAccess {
+                    Button(L10n.tr("アクセスを許可…")) {
+                        guard let grant = workspace.recoverFolderAccess(for: [pane.currentURL], title: error.title) else { return }
+                        workspace.rememberFolderGrant(grant, in: paneID)
+                        browser.load(url: pane.currentURL, showsHiddenFiles: pane.showsHiddenFiles,
+                                     bookmark: grant.bookmark, bypassCache: true)
+                    }
+                }
                 Button(L10n.tr("再試行")) { load(pane) }
                 Button(L10n.tr("別の場所を選ぶ…")) { chooseFolder() }
             }
@@ -362,6 +371,7 @@ struct PaneView: View {
                 rootURL: pane.currentURL,
                 items: browser.items,
                 showsHiddenFiles: pane.showsHiddenFiles,
+                sortDescriptor: pane.sortDescriptor,
                 selection: selectionBinding(pane),
                 bookmark: pane.accessBookmark,
                 open: open,
@@ -552,44 +562,47 @@ struct PaneView: View {
         alert.window.initialFirstResponder = field
         field.selectText(nil)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        do {
-            let scope = try beginSecurityScope(
-                bookmark: pane.accessBookmark, requestedURLs: [pane.currentURL]
-            )
-            defer { scope?.stopAccessingSecurityScopedResource() }
-            let destination = pane.currentURL.appendingPathComponent(field.stringValue, isDirectory: true)
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        workspace.performFileAction(title: L10n.tr("フォルダを作成できません"), directories: [pane.currentURL],
+                                    requestedURLs: [pane.currentURL], paneID: paneID, bookmark: pane.accessBookmark) { bookmark in
+            guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { throw FinderActionError.invalidName }
+            let destination = pane.currentURL.appendingPathComponent(name, isDirectory: true)
             guard !FileManager.default.fileExists(atPath: destination.path) else {
                 throw FinderActionError.destinationConflict(destination)
             }
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
             workspace.operationHistory.record(.init(kind: .newFolder, summary: L10n.tr("フォルダを作成"), steps: [.createdDirectory(destination)], itemCount: 1,
-                                                    sourceBookmark: pane.accessBookmark, targetBookmark: pane.accessBookmark))
+                                                    sourceBookmark: bookmark, targetBookmark: bookmark))
             NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: pane.currentURL)
-        } catch { workspace.report(L10n.tr("フォルダを作成できません"), error: error) }
+        }
     }
 
     private func duplicate(_ urls: [URL], in pane: PaneState) {
         var created: [HistoryStep] = []
-        do {
-            let scope = try beginSecurityScope(bookmark: pane.accessBookmark, requestedURLs: urls)
-            defer { scope?.stopAccessingSecurityScopedResource() }
+        var completed = 0
+        let directories = Array(Set(urls.map { $0.deletingLastPathComponent() }))
+        workspace.performFileAction(title: L10n.tr("複製できません"), directories: directories,
+                                    requestedURLs: urls, paneID: paneID, bookmark: pane.accessBookmark,
+                                    canRetry: { completed == 0 }) { bookmark in
+            defer {
+                if !created.isEmpty {
+                    let summary = completed == urls.count ? "%lld項目を複製" : "%lld項目を複製（一部完了）"
+                    workspace.operationHistory.record(.init(kind: .duplicate, summary: L10n.format(summary, Int64(completed)),
+                        steps: created, itemCount: completed, sourceBookmark: bookmark, targetBookmark: bookmark))
+                }
+                if completed > 0 {
+                    for directory in directories {
+                        NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: directory)
+                    }
+                }
+            }
             for url in urls {
                 let target = try FinderActionService().duplicate(url)
+                completed += 1
                 if let sourceFP = HistoryFingerprint.capture(url), let targetFP = HistoryFingerprint.capture(target) {
                     created.append(.duplicated(source: url, target: target, sourceFingerprint: sourceFP, targetFingerprint: targetFP))
                 }
             }
-            workspace.operationHistory.record(.init(kind: .duplicate, summary: L10n.format("%lld項目を複製", Int64(created.count)), steps: created, itemCount: created.count,
-                                                    sourceBookmark: pane.accessBookmark, targetBookmark: pane.accessBookmark))
-            for directory in Set(urls.map { $0.deletingLastPathComponent() }) {
-                NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: directory)
-            }
-        } catch {
-            if !created.isEmpty {
-                workspace.operationHistory.record(.init(kind: .duplicate, summary: L10n.format("%lld項目を複製（一部完了）", Int64(created.count)),
-                    steps: created, itemCount: created.count, sourceBookmark: pane.accessBookmark, targetBookmark: pane.accessBookmark))
-            }
-            workspace.report(L10n.tr("複製できません"), error: error)
         }
     }
 
@@ -605,24 +618,15 @@ struct PaneView: View {
         alert.window.initialFirstResponder = field
         field.selectText(nil)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
-        do {
-            let scope = try beginSecurityScope(bookmark: pane.accessBookmark, requestedURLs: [url])
-            defer { scope?.stopAccessingSecurityScopedResource() }
+        workspace.performFileAction(title: L10n.tr("名前を変更できません"),
+                                    directories: [url.deletingLastPathComponent()], requestedURLs: [url],
+                                    paneID: paneID, bookmark: pane.accessBookmark) { bookmark in
             let destination = try FinderActionService().rename(url, to: field.stringValue)
             workspace.operationHistory.record(.init(kind: .rename, summary: L10n.tr("名前を変更"), steps: [.moved(from: url, to: destination)], itemCount: 1,
-                                                    sourceBookmark: pane.accessBookmark, targetBookmark: pane.accessBookmark))
+                                                    sourceBookmark: bookmark, targetBookmark: bookmark))
             workspace.setSelection([], in: paneID)
             NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: url.deletingLastPathComponent())
-        } catch { workspace.report(L10n.tr("名前を変更できません"), error: error) }
-    }
-
-    private func beginSecurityScope(bookmark: Data?, requestedURLs: [URL]) throws -> URL? {
-        guard AppSecurityEnvironment.current.isSandboxed else { return nil }
-        guard let bookmark else { return nil }
-        guard let url = try? FileSystemService.resolveBookmark(bookmark),
-              requestedURLs.allSatisfy({ SecurityScopeAccess().contains(scopeURL: url, requestedURL: $0) }) else { return nil }
-        if url.startAccessingSecurityScopedResource() { return url }
-        return nil
+        }
     }
 
     private func selectionBinding(_ pane: PaneState) -> Binding<Set<URL>> {
@@ -639,10 +643,7 @@ struct PaneView: View {
         if FileItemActivationPolicy.navigatesInside(item) {
             workspace.navigate(paneID: paneID, to: item.url)
         } else {
-            NSWorkspace.shared.open(item.url)
-            var info: [String: Any] = ["kind": SidebarRecentItem.Kind.file.rawValue]
-            if let bookmark = workspace.pane(id: paneID)?.accessBookmark { info["bookmark"] = bookmark }
-            NotificationCenter.default.post(name: .quadFinderRecentAccess, object: item.url, userInfo: info)
+            workspace.openFile(item.url, bookmark: workspace.pane(id: paneID)?.accessBookmark, paneID: paneID)
         }
     }
 
@@ -669,13 +670,10 @@ struct PaneView: View {
             open(item)
             return
         }
-        let isDirectory = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true
-        if isDirectory { workspace.navigate(paneID: paneID, to: url) }
+        let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+        if values?.isDirectory == true, values?.isPackage != true { workspace.navigate(paneID: paneID, to: url) }
         else {
-            NSWorkspace.shared.open(url)
-            var info: [String: Any] = ["kind": SidebarRecentItem.Kind.file.rawValue]
-            if let bookmark = workspace.pane(id: paneID)?.accessBookmark { info["bookmark"] = bookmark }
-            NotificationCenter.default.post(name: .quadFinderRecentAccess, object: url, userInfo: info)
+            workspace.openFile(url, bookmark: workspace.pane(id: paneID)?.accessBookmark, paneID: paneID)
         }
     }
 

@@ -400,28 +400,35 @@ struct NativePlainTextEditor: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView(); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = !wraps
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 300)); scroll.hasVerticalScroller = true; scroll.hasHorizontalScroller = !wraps
         scroll.autoresizingMask = [.width, .height]
-        let view = QuadFinderTextView(frame: .zero)
+        let view = QuadFinderTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
         view.isRichText = false; view.allowsUndo = true; view.usesFindBar = true; view.isIncrementalSearchingEnabled = true
         view.isAutomaticQuoteSubstitutionEnabled = false; view.isAutomaticDashSubstitutionEnabled = false
         view.delegate = context.coordinator; view.string = text
         view.saveHandler = onSave
+        view.compositionDidFinish = { [weak coordinator = context.coordinator] editor in
+            coordinator?.publishCommittedText(in: editor)
+        }
         view.minSize = .zero
+        view.isVerticallyResizable = true
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
                               height: CGFloat.greatestFiniteMagnitude)
         scroll.documentView = view
         scroll.hasVerticalRuler = true; scroll.rulersVisible = true
         scroll.verticalRulerView = TextLineNumberRulerView(textView: view)
-        configure(view, scroll: scroll)
+        configure(view, scroll: scroll, coordinator: context.coordinator)
         return scroll
     }
     func updateNSView(_ scroll: NSScrollView, context: Context) {
-        guard let view = scroll.documentView as? NSTextView else { return }
+        guard let view = scroll.documentView as? QuadFinderTextView else { return }
         context.coordinator.parent = self
-        (view as? QuadFinderTextView)?.saveHandler = onSave
+        view.saveHandler = onSave
+        // SwiftUI refreshes when the caret or the surrounding panel changes.
+        // Leave AppKit's marked text and typing attributes intact until commit.
+        guard !view.isComposing else { return }
         if view.string != text { let range = view.selectedRange(); view.string = text; view.setSelectedRange(NSRange(location: min(range.location, view.string.utf16.count), length: 0)) }
-        configure(view, scroll: scroll)
+        configure(view, scroll: scroll, coordinator: context.coordinator)
         if let requestedLine { context.coordinator.go(to: requestedLine, in: view); DispatchQueue.main.async { self.requestedLine = nil } }
     }
     static func dismantleNSView(_ scroll: NSScrollView, coordinator: Coordinator) {
@@ -431,9 +438,20 @@ struct NativePlainTextEditor: NSViewRepresentable {
         }
         view.delegate = nil
         view.saveHandler = nil
+        view.compositionDidFinish = nil
         view.breakUndoCoalescing()
     }
-    private func configure(_ view: NSTextView, scroll: NSScrollView) {
+    fileprivate struct Presentation: Equatable {
+        let wraps: Bool
+        let fontSize: CGFloat
+        let tabWidth: Int
+        let showsInvisibles: Bool
+    }
+
+    private func configure(_ view: NSTextView, scroll: NSScrollView, coordinator: Coordinator) {
+        let presentation = Presentation(wraps: wraps, fontSize: fontSize, tabWidth: tabWidth, showsInvisibles: showsInvisibles)
+        guard presentation != coordinator.presentation else { return }
+        coordinator.presentation = presentation
         view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
         view.textContainerInset = NSSize(width: 6, height: 5)
         view.textContainer?.widthTracksTextView = wraps
@@ -446,11 +464,20 @@ struct NativePlainTextEditor: NSViewRepresentable {
     }
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: NativePlainTextEditor
+        fileprivate var presentation: Presentation?
         init(_ parent: NativePlainTextEditor) { self.parent = parent }
         func textDidChange(_ notification: Notification) {
-            guard let v = notification.object as? NSTextView else { return }; parent.onChange(v.string); report(v)
+            guard let view = notification.object as? QuadFinderTextView, !view.isComposing else { return }
+            publishCommittedText(in: view)
         }
-        func textViewDidChangeSelection(_ notification: Notification) { if let v = notification.object as? NSTextView { report(v) } }
+        func publishCommittedText(in view: QuadFinderTextView) {
+            if parent.text != view.string { parent.onChange(view.string) }
+            report(view)
+        }
+        func textViewDidChangeSelection(_ notification: Notification) {
+            guard let view = notification.object as? QuadFinderTextView, !view.isComposing else { return }
+            report(view)
+        }
         private func report(_ view: NSTextView) {
             let p = view.selectedRange().location; let prefix = (view.string as NSString).substring(to: min(p, view.string.utf16.count))
             let pieces = prefix.split(separator: "\n", omittingEmptySubsequences: false)
@@ -467,6 +494,40 @@ struct NativePlainTextEditor: NSViewRepresentable {
 @MainActor
 final class QuadFinderTextView: NSTextView {
     var saveHandler: (() -> Void)?
+    var compositionDidFinish: ((QuadFinderTextView) -> Void)?
+    private var isUpdatingComposition = false
+    var isComposing: Bool { isUpdatingComposition || hasMarkedText() }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        let wasMarked = hasMarkedText()
+        let wasUpdating = isUpdatingComposition
+        isUpdatingComposition = true
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        isUpdatingComposition = wasUpdating
+        if wasMarked, !isComposing { compositionDidFinish?(self) }
+    }
+
+    override func insertText(_ string: Any, replacementRange: NSRange) {
+        guard hasMarkedText(), !isUpdatingComposition else {
+            super.insertText(string, replacementRange: replacementRange)
+            return
+        }
+        isUpdatingComposition = true
+        super.insertText(string, replacementRange: replacementRange)
+        isUpdatingComposition = false
+        if !hasMarkedText() { compositionDidFinish?(self) }
+    }
+
+    override func unmarkText() {
+        guard hasMarkedText(), !isUpdatingComposition else {
+            super.unmarkText()
+            return
+        }
+        isUpdatingComposition = true
+        super.unmarkText()
+        isUpdatingComposition = false
+        if !hasMarkedText() { compositionDidFinish?(self) }
+    }
 
     @objc func quadFinderSave(_ sender: Any?) { saveHandler?() }
 

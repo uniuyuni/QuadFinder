@@ -2,6 +2,15 @@ import AppKit
 import SwiftUI
 
 enum PaneInputRoutingPolicy {
+    static func keyboardTransferKind(characters: String?, isActivePane: Bool, isTextEditing: Bool) -> FileOperationKind? {
+        guard isActivePane, !isTextEditing else { return nil }
+        switch characters?.unicodeScalars.first?.value {
+        case UInt32(NSF5FunctionKey): return .copy
+        case UInt32(NSF6FunctionKey): return .move
+        default: return nil
+        }
+    }
+
     static func shouldHandleQuickLook(isActivePane: Bool, isTextEditing: Bool) -> Bool {
         isActivePane && !isTextEditing
     }
@@ -43,6 +52,7 @@ struct PaneInputRouter: NSViewRepresentable {
     let activate: () -> Void
     let toggleQuickLook: () -> Void
     let selectAllVisible: () -> Void
+    let transferSelection: (FileOperationKind) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -66,6 +76,7 @@ struct PaneInputRouter: NSViewRepresentable {
         coordinator.activate = activate
         coordinator.toggleQuickLook = toggleQuickLook
         coordinator.selectAllVisible = selectAllVisible
+        coordinator.transferSelection = transferSelection
     }
 
     final class PassthroughView: NSView {
@@ -80,6 +91,7 @@ struct PaneInputRouter: NSViewRepresentable {
         var activate: () -> Void = {}
         var toggleQuickLook: () -> Void = {}
         var selectAllVisible: () -> Void = {}
+        var transferSelection: (FileOperationKind) -> Void = { _ in }
         var selectAllObserver: NSObjectProtocol?
 
         func install(for view: NSView) {
@@ -122,14 +134,23 @@ struct PaneInputRouter: NSViewRepresentable {
                 // native browser owns hit-testing and sends an explicit item.
                 return false
             case .keyDown:
-                guard event.keyCode == 49, event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return false }
+                // Function keys carry the numeric-pad flag in some layouts.
+                let modifiers: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
+                guard event.modifierFlags.intersection(modifiers).isEmpty else { return false }
                 let responder = window.firstResponder
                 let isTextEditing = responder is NSTextView || responder is NSTextField
-                guard PaneInputRoutingPolicy.shouldHandleQuickLook(
-                    isActivePane: isActivePane(), isTextEditing: isTextEditing
-                ) else { return false }
-                toggleQuickLook()
-                return true
+                let active = isActivePane()
+                if event.keyCode == 49,
+                   PaneInputRoutingPolicy.shouldHandleQuickLook(isActivePane: active, isTextEditing: isTextEditing) {
+                    toggleQuickLook()
+                    return true
+                }
+                if let kind = PaneInputRoutingPolicy.keyboardTransferKind(characters: event.charactersIgnoringModifiers,
+                                                                         isActivePane: active, isTextEditing: isTextEditing) {
+                    transferSelection(kind)
+                    return true
+                }
+                return false
             default:
                 return false
             }

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import QuadFinder
 
@@ -23,5 +23,14 @@ struct PaneInputRoutingTests {
         #expect(PaneInputRoutingPolicy.shouldSelectAllInPane(isActivePane: true, firstResponderHandledAction: false))
         #expect(!PaneInputRoutingPolicy.shouldSelectAllInPane(isActivePane: false, firstResponderHandledAction: false))
         #expect(!PaneInputRoutingPolicy.shouldSelectAllInPane(isActivePane: true, firstResponderHandledAction: true))
+    }
+
+    @Test func functionKeyTransferLeavesJapaneseConversionKeysWithTheEditor() {
+        let f5 = String(UnicodeScalar(NSF5FunctionKey)!)
+        let f6 = String(UnicodeScalar(NSF6FunctionKey)!)
+        #expect(PaneInputRoutingPolicy.keyboardTransferKind(characters: f5, isActivePane: true, isTextEditing: false) == .copy)
+        #expect(PaneInputRoutingPolicy.keyboardTransferKind(characters: f6, isActivePane: true, isTextEditing: false) == .move)
+        #expect(PaneInputRoutingPolicy.keyboardTransferKind(characters: f6, isActivePane: true, isTextEditing: true) == nil)
+        #expect(PaneInputRoutingPolicy.keyboardTransferKind(characters: f6, isActivePane: false, isTextEditing: false) == nil)
     }
 }

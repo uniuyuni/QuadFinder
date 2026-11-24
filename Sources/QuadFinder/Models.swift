@@ -509,6 +509,7 @@ struct PendingFileOperation: Identifiable, Sendable {
     let transferPlan: TransferExecutionPlan?
     let clipboardCutReceipt: ClipboardCutReceipt?
     let historyReplay: HistoryReplayPlan?
+    let didRetryAccess: Bool
 
     init(
         kind: FileOperationKind,
@@ -521,7 +522,8 @@ struct PendingFileOperation: Identifiable, Sendable {
         syncPlan: SyncExecutionPlan? = nil,
         transferPlan: TransferExecutionPlan? = nil,
         clipboardCutReceipt: ClipboardCutReceipt? = nil,
-        historyReplay: HistoryReplayPlan? = nil
+        historyReplay: HistoryReplayPlan? = nil,
+        didRetryAccess: Bool = false
     ) {
         self.kind = kind
         self.sourcePaneID = sourcePaneID
@@ -534,6 +536,7 @@ struct PendingFileOperation: Identifiable, Sendable {
         self.transferPlan = transferPlan
         self.clipboardCutReceipt = clipboardCutReceipt
         self.historyReplay = historyReplay
+        self.didRetryAccess = didRetryAccess
     }
 }
 

@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import SwiftUI
 import Testing
 @testable import QuadFinder
 
@@ -233,7 +234,8 @@ struct TextEditorModuleTests {
 
         var mounted: QuadFinderTextView? = editor("")
         mounted!.keyDown(with: try key("a", keyCode: 0))
-        #expect(mounted!.string == "a")
+        mounted!.keyDown(with: try key(" ", keyCode: 49))
+        #expect(mounted!.string == "a ")
         mounted = nil
 
         let reopened = editor("old")
@@ -246,5 +248,74 @@ struct TextEditorModuleTests {
         reopened.keyDown(with: rightArrow)
         #expect(reopened.string == "oldb")
         #expect(reopened.selectedRange().location == 1)
+    }
+
+    @Test @MainActor func mountedNativeEditorHasClickableAreaAndAcceptsInput() throws {
+        var value = ""
+        let binding = Binding<String>(get: { value }, set: { value = $0 })
+        let host = NSHostingView(rootView: NativePlainTextEditor(
+            text: binding, wraps: true, fontSize: 12, tabWidth: 4, showsInvisibles: false,
+            onChange: { value = $0 }, onSelection: { _, _, _ in }, onSave: {},
+            requestedLine: .constant(nil)))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func findEditor(_ view: NSView) -> QuadFinderTextView? {
+            if let editor = view as? QuadFinderTextView { return editor }
+            return view.subviews.lazy.compactMap { findEditor($0) }.first
+        }
+        let editor = try #require(findEditor(host))
+        #expect(editor.frame.width > 0 && editor.frame.height > 0)
+        #expect(window.makeFirstResponder(editor))
+        editor.insertText("hello world", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(value == "hello world")
+    }
+
+    @Test @MainActor func japaneseMarkedTextSurvivesSwiftUIUpdateAndPublishesOnlyTheCommit() throws {
+        var value = "前後"
+        var changes: [String] = []
+        func editorView(fontSize: CGFloat) -> NativePlainTextEditor {
+            NativePlainTextEditor(
+                text: Binding(get: { value }, set: { value = $0 }), wraps: true,
+                fontSize: fontSize, tabWidth: 4, showsInvisibles: false,
+                onChange: { value = $0; changes.append($0) }, onSelection: { _, _, _ in },
+                onSave: {}, requestedLine: .constant(nil))
+        }
+        let host = NSHostingView(rootView: editorView(fontSize: 12))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+        func findEditor(_ view: NSView) -> QuadFinderTextView? {
+            if let editor = view as? QuadFinderTextView { return editor }
+            return view.subviews.lazy.compactMap { findEditor($0) }.first
+        }
+        let editor = try #require(findEditor(host))
+        #expect(window.makeFirstResponder(editor))
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        let implicitRange = NSRange(location: NSNotFound, length: 0)
+        editor.setMarkedText("にほん", selectedRange: NSRange(location: 3, length: 0), replacementRange: implicitRange)
+        #expect(editor.hasMarkedText())
+        #expect(editor.string == "前にほん後")
+        #expect(value == "前後")
+        #expect(changes.isEmpty)
+
+        host.rootView = editorView(fontSize: 15)
+        host.layoutSubtreeIfNeeded()
+        #expect(editor.hasMarkedText())
+        #expect(editor.string == "前にほん後")
+        #expect(editor.markedRange() == NSRange(location: 1, length: 3))
+
+        editor.insertText("日本", replacementRange: implicitRange)
+        #expect(!editor.hasMarkedText())
+        #expect(editor.string == "前日本後")
+        #expect(changes == ["前日本後"])
+
+        editor.setMarkedText("ご", selectedRange: NSRange(location: 1, length: 0), replacementRange: implicitRange)
+        #expect(changes == ["前日本後"])
+        editor.unmarkText()
+        #expect(value == "前日本ご後")
+        #expect(changes == ["前日本後", "前日本ご後"])
     }
 }
