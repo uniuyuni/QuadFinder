@@ -77,7 +77,7 @@ struct NativeFileTableView: NSViewRepresentable {
             table.addTableColumn(column)
         }
 
-        let scroll = NSScrollView()
+        let scroll = NativeFileScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true

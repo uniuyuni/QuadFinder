@@ -18,6 +18,13 @@ enum PaneInputRoutingPolicy {
     static func shouldSelectAllInPane(isActivePane: Bool, firstResponderHandledAction: Bool) -> Bool {
         isActivePane && !firstResponderHandledAction
     }
+
+    static func finderKeyAction(characters: String?, modifiers: NSEvent.ModifierFlags) -> FinderContextAction? {
+        if modifiers == .command, characters?.unicodeScalars.first?.value == UInt32(NSDownArrowFunctionKey) {
+            return .open
+        }
+        return modifiers.isEmpty && characters == "\r" ? .rename : nil
+    }
 }
 
 /// Mouse-driven opening is intentionally URL-based, never selection-based.
@@ -42,6 +49,13 @@ struct PointerOpenRequest: Equatable, Sendable {
 
 extension Notification.Name {
     static let quadFinderSelectAllInActivePane = Notification.Name("QuadFinder.selectAllInActivePane")
+    static let quadFinderPaneMenuCommand = Notification.Name("QuadFinder.paneMenuCommand")
+}
+
+enum PaneMenuCommand: Sendable {
+    case file(FinderContextAction)
+    case addTab, back, forward, parentFolder, enterPath, toggleHidden
+    case viewStyle(FileViewStyle)
 }
 
 /// Observes pane events without participating in hit testing.  Returning the
@@ -53,6 +67,7 @@ struct PaneInputRouter: NSViewRepresentable {
     let toggleQuickLook: () -> Void
     let selectAllVisible: () -> Void
     let transferSelection: (FileOperationKind) -> Void
+    let performFinderAction: (FinderContextAction) -> Bool
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -77,6 +92,7 @@ struct PaneInputRouter: NSViewRepresentable {
         coordinator.toggleQuickLook = toggleQuickLook
         coordinator.selectAllVisible = selectAllVisible
         coordinator.transferSelection = transferSelection
+        coordinator.performFinderAction = performFinderAction
     }
 
     final class PassthroughView: NSView {
@@ -92,6 +108,7 @@ struct PaneInputRouter: NSViewRepresentable {
         var toggleQuickLook: () -> Void = {}
         var selectAllVisible: () -> Void = {}
         var transferSelection: (FileOperationKind) -> Void = { _ in }
+        var performFinderAction: (FinderContextAction) -> Bool = { _ in false }
         var selectAllObserver: NSObjectProtocol?
 
         func install(for view: NSView) {
@@ -135,11 +152,21 @@ struct PaneInputRouter: NSViewRepresentable {
                 return false
             case .keyDown:
                 // Function keys carry the numeric-pad flag in some layouts.
-                let modifiers: NSEvent.ModifierFlags = [.shift, .control, .option, .command]
-                guard event.modifierFlags.intersection(modifiers).isEmpty else { return false }
+                let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
                 let responder = window.firstResponder
-                let isTextEditing = responder is NSTextView || responder is NSTextField
+                let isTextEditing = AppCommandRouting.isTextInput(responder)
                 let active = isActivePane()
+                let isFileBrowser = responder is NativeFileNSTableView
+                    || responder is NativeFileNSOutlineView
+                    || responder is NativeFileNSCollectionView
+                if active, isFileBrowser,
+                   window.attachedSheet == nil, !event.isARepeat,
+                   let action = PaneInputRoutingPolicy.finderKeyAction(characters: event.charactersIgnoringModifiers,
+                                                                       modifiers: modifiers),
+                   performFinderAction(action) {
+                    return true
+                }
+                guard modifiers.isEmpty else { return false }
                 if event.keyCode == 49,
                    PaneInputRoutingPolicy.shouldHandleQuickLook(isActivePane: active, isTextEditing: isTextEditing) {
                     toggleQuickLook()

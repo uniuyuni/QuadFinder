@@ -1,4 +1,23 @@
 import AppKit
+import CoreGraphics
+
+/// A vertical mouse-wheel tick can include a small horizontal component.
+/// Keep intentional horizontal scrolling and precise trackpad gestures.
+final class NativeFileScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: Self.verticalWheelEvent(event))
+    }
+
+    static func verticalWheelEvent(_ event: NSEvent) -> NSEvent {
+        guard !event.hasPreciseScrollingDeltas, !event.modifierFlags.contains(.shift),
+              event.scrollingDeltaX != 0, abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX),
+              let verticalEvent = event.cgEvent?.copy() else { return event }
+        verticalEvent.setIntegerValueField(.scrollWheelEventDeltaAxis2, value: 0)
+        verticalEvent.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: 0)
+        verticalEvent.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: 0)
+        return NSEvent(cgEvent: verticalEvent) ?? event
+    }
+}
 
 enum NativeFileColumn: String, CaseIterable, Sendable {
     case name, size, modificationDate, cloud

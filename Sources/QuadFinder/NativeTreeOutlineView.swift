@@ -44,7 +44,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
         outline.setDraggingSourceOperationMask([.copy, .move, .delete, .link], forLocal: false)
         configureNativeFileColumns(on: outline, paneID: coordinator.parent.paneID, mode: "tree")
         outline.outlineTableColumn = outline.tableColumn(withIdentifier: NativeFileColumn.name.identifier)
-        let scroll = NSScrollView()
+        let scroll = NativeFileScrollView()
         scroll.documentView = outline
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true

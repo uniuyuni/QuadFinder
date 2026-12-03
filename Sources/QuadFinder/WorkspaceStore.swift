@@ -711,9 +711,10 @@ final class WorkspaceStore: ObservableObject {
         // Finder treats a move back into the item's current directory as a
         // successful no-op. Do not mis-route that harmless case to the name
         // conflict planner. Mixed drags still execute their non-no-op items.
-        let effectiveSources = kind == .move ? drop.sourceURLs.filter {
+        let roots = PaneSelectionPolicy.recursiveOperationRoots(drop.sourceURLs)
+        let effectiveSources = kind == .move ? roots.filter {
             !FileURLIdentity.isSame($0.deletingLastPathComponent(), drop.targetDirectoryURL)
-        } : drop.sourceURLs
+        } : roots
         guard !effectiveSources.isEmpty else { return }
         let operation = PendingFileOperation(
             kind: kind,
@@ -749,7 +750,9 @@ final class WorkspaceStore: ObservableObject {
         let transfer = PendingTransfer(
             kind: kind,
             sourcePaneID: source.id,
-            sourceURLs: source.selectedURLs.map(\.standardizedFileURL),
+            sourceURLs: PaneSelectionPolicy.recursiveOperationRoots(
+                source.selectedURLs.sorted { $0.path < $1.path }
+            ).map(\.standardizedFileURL),
             sourceAccessBookmark: source.accessBookmark,
             destinations: destinations
         )

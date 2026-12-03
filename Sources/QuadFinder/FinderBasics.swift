@@ -32,6 +32,7 @@ final class FinderClipboard: ObservableObject {
     }
 
     func write(urls: [URL], cut: Bool) {
+        let urls = PaneSelectionPolicy.recursiveOperationRoots(urls)
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.writeObjects(urls.map { $0 as NSURL })
@@ -184,7 +185,7 @@ struct FinderActionService: Sendable {
     func moveToTrashRecording(_ urls: [URL]) throws -> OperationOutcome {
         guard !urls.isEmpty else { throw FinderActionError.noSelection }
         var moved: [(URL, URL?)] = []
-        for url in urls {
+        for url in PaneSelectionPolicy.recursiveOperationRoots(urls) {
             do {
                 var resultingURL: NSURL?
                 try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
@@ -213,7 +214,7 @@ extension WorkspaceStore {
         FinderClipboard.shared.write(urls: pane.selectedURLs.sorted { $0.path < $1.path }, cut: cut)
     }
 
-    func preparePasteFromClipboard() {
+    func preparePasteFromClipboard(moving: Bool = false) {
         guard let target = activePane else { return }
         let contents = FinderClipboard.shared.readSnapshot()
         guard !contents.urls.isEmpty else {
@@ -231,7 +232,7 @@ extension WorkspaceStore {
         )
         // Keyboard paste already carries an unambiguous copy/cut intent.
         // Conflict handling still goes through WorkspaceStore's visual planner.
-        performPendingDrop(as: contents.isCut ? .move : .copy)
+        performPendingDrop(as: moving || contents.isCut ? .move : .copy)
     }
 
     var clipboardPasteKind: FileOperationKind {

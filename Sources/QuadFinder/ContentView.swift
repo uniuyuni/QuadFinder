@@ -144,6 +144,12 @@ struct ContentView: View {
                     history: workspace.operationHistory
                 )
             }
+            if workspace.state.moduleSettings.markdownViewer.isVisible {
+                Divider()
+                MarkdownViewerModule(pane: workspace.activePane) {
+                    workspace.updateModuleSettings { $0.markdownViewer.isVisible = false }
+                }
+            }
         }
     }
 
@@ -217,6 +223,10 @@ struct ContentView: View {
                 Toggle(L10n.tr("Hexビューアー"), isOn: Binding(
                     get: { workspace.state.moduleSettings.hexViewer.isVisible },
                     set: { value in workspace.updateModuleSettings { $0.hexViewer.isVisible = value } }
+                ))
+                Toggle(L10n.tr("Markdown ビューア"), isOn: Binding(
+                    get: { workspace.state.moduleSettings.markdownViewer.isVisible },
+                    set: { value in workspace.updateModuleSettings { $0.markdownViewer.isVisible = value } }
                 ))
                 Toggle(L10n.tr("テキストエディタ"), isOn: Binding(
                     get: { workspace.state.moduleSettings.textEditor.isVisible },

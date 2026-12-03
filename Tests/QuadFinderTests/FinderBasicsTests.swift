@@ -52,12 +52,51 @@ struct FinderBasicsTests {
         #expect(FileManager.default.fileExists(atPath: source.path))
     }
 
+    @Test func recursiveOperationsKeepUnrelatedItemsAndDoNotFollowSymlinks() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let folder = directory.appendingPathComponent("folder", isDirectory: true)
+        let sibling = directory.appendingPathComponent("folder-other", isDirectory: true)
+        let link = folder.appendingPathComponent("link")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        try FileManager.default.createDirectory(at: sibling, withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: sibling)
+        let child = folder.appendingPathComponent("child")
+        let throughLink = link.appendingPathComponent("child")
+        #expect(PaneSelectionPolicy.recursiveOperationRoots([child, folder, sibling, folder, throughLink])
+                == [folder, sibling, throughLink])
+    }
+
+    @Test func trashRecordsOnlySelectedRootsRegardlessOfSelectionOrder() throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let parent = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let child = parent.appendingPathComponent("child", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        let outcome = try FinderActionService().moveToTrashRecording([parent, child])
+        defer {
+            for step in outcome.historySteps {
+                if case .trashed(_, let trashURL?) = step { try? FileManager.default.removeItem(at: trashURL) }
+            }
+        }
+        #expect(outcome.completedItems == 1)
+        #expect(!FileManager.default.fileExists(atPath: parent.path))
+        guard case .trashed(let original, let trashURL?) = try #require(outcome.historySteps.first) else {
+            Issue.record("Expected one recoverable Trash history step")
+            return
+        }
+        #expect(original == parent)
+        #expect(FileManager.default.fileExists(atPath: trashURL.appendingPathComponent("child").path))
+    }
+
     @Test @MainActor func pasteUsesActivePaneAndDoesNotGuessSourceBookmark() throws {
         let target = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: target) }
-        let source = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
-        try Data().write(to: source)
+        let source = target.deletingLastPathComponent().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: source) }
+        let child = source.appendingPathComponent("child.txt")
+        try Data().write(to: child)
         let conflictingTarget = target.appendingPathComponent(source.lastPathComponent)
         try Data("existing".utf8).write(to: conflictingTarget)
 
@@ -65,7 +104,15 @@ struct FinderBasicsTests {
         storage.state = .initial(homeURL: target)
         let persistence = MemoryWorkspacePersistence(storage: storage)
         let workspace = WorkspaceStore(persistence: persistence)
-        FinderClipboard.shared.write(urls: [source], cut: true)
+        FinderClipboard.shared.write(urls: [child, source], cut: false)
+        #expect(FinderClipboard.shared.read().urls.map(\.path) == [source.path])
+        workspace.preparePasteFromClipboard()
+        #expect(workspace.transferPlanner?.request.kind == .copy)
+        workspace.preparePasteFromClipboard(moving: true)
+        #expect(workspace.transferPlanner?.request.kind == .move)
+        #expect(workspace.transferPlanner?.request.targetDirectoryURL == target.standardizedFileURL)
+        FinderClipboard.shared.write(urls: [source, child], cut: true)
+        #expect(FinderClipboard.shared.read().urls.map(\.path) == [source.path])
         workspace.preparePasteFromClipboard()
 
         #expect(workspace.pendingDrop == nil)

@@ -102,7 +102,7 @@ enum ArchiveExtractionService {
         let item = children.count == 1 ? children[0] : payload
         let outputName = children.count == 1 ? item.lastPathComponent : name
         try preserveQuarantine(from: source, on: item)
-        return try moveWithoutReplacing(item, named: outputName, into: directory)
+        return try ArchiveFilePlacement.moveWithoutReplacing(item, named: outputName, into: directory)
     }
 
     private static func preserveQuarantine(from source: URL, on item: URL) throws {
@@ -136,8 +136,10 @@ enum ArchiveExtractionService {
             try tagQuarantinedTree(child, tag: tag)
         }
     }
+}
 
-    private static func moveWithoutReplacing(_ item: URL, named name: String, into directory: URL) throws -> URL {
+enum ArchiveFilePlacement {
+    static func moveWithoutReplacing(_ item: URL, named name: String, into directory: URL) throws -> URL {
         let url = URL(fileURLWithPath: name)
         let isDirectory = (try item.resourceValues(forKeys: [.isDirectoryKey])).isDirectory == true
         let ext = isDirectory ? "" : url.pathExtension

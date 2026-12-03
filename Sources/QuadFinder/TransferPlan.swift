@@ -32,6 +32,8 @@ struct TransferItemFingerprint: Equatable, Sendable {
     let isRegularFile: Bool
     let size: Int64?
     let modificationDate: Date?
+    var isPackage: Bool = false
+    var package: PackageSnapshot?
 }
 
 struct TransferPlanAction: Identifiable, Sendable {
@@ -123,13 +125,14 @@ enum TransferPlanError: LocalizedError, Equatable {
 }
 
 struct TransferPlanningService: Sendable {
-    func makePlan(_ request: TransferPlanRequest, policy: TransferConflictPolicy) async throws -> TransferExecutionPlan {
+    func makePlan(_ request: TransferPlanRequest, policy: TransferConflictPolicy,
+                  expandsPackages: Bool = false) async throws -> TransferExecutionPlan {
         let worker = Task.detached(priority: .userInitiated) {
             var scopes = SecurityScopeSession()
             defer { scopes.stop() }
             try scopes.add(bookmark: request.sourceAccessBookmark, requestedURLs: request.sourceURLs)
             try scopes.add(bookmark: request.targetAccessBookmark, requestedURLs: [request.targetDirectoryURL])
-            return try Self.makePlanSynchronously(request, policy: policy)
+            return try Self.makePlanSynchronously(request, policy: policy, expandsPackages: expandsPackages)
         }
         return try await withTaskCancellationHandler {
             try await worker.value
@@ -139,10 +142,10 @@ struct TransferPlanningService: Sendable {
     }
 
     private static func makePlanSynchronously(
-        _ request: TransferPlanRequest, policy: TransferConflictPolicy
+        _ request: TransferPlanRequest, policy: TransferConflictPolicy, expandsPackages: Bool
     ) throws -> TransferExecutionPlan {
         guard !request.sourceURLs.isEmpty else { throw TransferPlanError.noSources }
-        guard try checkedFingerprint(request.targetDirectoryURL.resolvingSymlinksInPath())?.isDirectory == true else {
+        guard try checkedFingerprint(request.targetDirectoryURL.resolvingSymlinksInPath(), includesPackageContents: false)?.isDirectory == true else {
             throw TransferPlanError.destinationNotDirectory(request.targetDirectoryURL)
         }
 
@@ -153,7 +156,9 @@ struct TransferPlanningService: Sendable {
         for rawSource in request.sourceURLs {
             try Task.checkCancellation()
             let source = rawSource.standardizedFileURL
-            guard let sourceFingerprint = try checkedFingerprint(source) else { throw TransferPlanError.sourceUnavailable(source) }
+            guard let sourceFingerprint = try checkedFingerprint(source, includesPackageContents: false) else {
+                throw TransferPlanError.sourceUnavailable(source)
+            }
             let target = targetDirectory.appendingPathComponent(source.lastPathComponent).standardizedFileURL
             guard targets.insert(target).inserted else { throw TransferPlanError.duplicateTarget(target) }
             let canonicalSource = source.resolvingSymlinksInPath().standardizedFileURL
@@ -166,7 +171,7 @@ struct TransferPlanningService: Sendable {
                 // safety comparison above.
                 throw TransferPlanError.sourceInsideDestination(rawSource)
             }
-            try appendActions(source: source, target: target, policy: policy, actions: &actions)
+            try appendActions(source: source, target: target, policy: policy, expandsPackages: expandsPackages, actions: &actions)
         }
         return TransferExecutionPlan(
             kind: request.kind, policy: policy, sourceURLs: request.sourceURLs.map(\.standardizedFileURL),
@@ -176,7 +181,8 @@ struct TransferPlanningService: Sendable {
     }
 
     private static func appendActions(
-        source: URL, target: URL, policy: TransferConflictPolicy, actions: inout [TransferPlanAction]
+        source: URL, target: URL, policy: TransferConflictPolicy, expandsPackages: Bool,
+        actions: inout [TransferPlanAction]
     ) throws {
         try Task.checkCancellation()
         guard let sourceFingerprint = try checkedFingerprint(source) else { throw TransferPlanError.sourceUnavailable(source) }
@@ -190,6 +196,8 @@ struct TransferPlanningService: Sendable {
 
         let mergeableDirectories = sourceFingerprint.isDirectory && !sourceFingerprint.isSymbolicLink
             && targetFingerprint.isDirectory && !targetFingerprint.isSymbolicLink
+            && ((!sourceFingerprint.isPackage && !targetFingerprint.isPackage)
+                || (expandsPackages && sourceFingerprint.isPackage && targetFingerprint.isPackage))
         if mergeableDirectories && policy != .autoRename {
             actions.append(TransferPlanAction(
                 kind: .merge, sourceURL: source, targetURL: target,
@@ -203,7 +211,7 @@ struct TransferPlanningService: Sendable {
             for name in sourceByName.keys.sorted() {
                 try appendActions(
                     source: sourceByName[name]!, target: target.appendingPathComponent(name),
-                    policy: policy, actions: &actions
+                    policy: policy, expandsPackages: expandsPackages, actions: &actions
                 )
             }
             if policy == .synchronize {
@@ -220,7 +228,9 @@ struct TransferPlanningService: Sendable {
 
         // A file with the same name as a destination folder must not
         // replace that folder or its contents during a comparison transfer.
-        if policy == .autoRename || (targetFingerprint.isDirectory && policy == .replace) {
+        let replacesPackage = sourceFingerprint.isPackage && targetFingerprint.isPackage
+        if policy == .autoRename || (targetFingerprint.isDirectory && !replacesPackage && policy == .replace)
+            || (targetFingerprint.isPackage && !replacesPackage && policy == .synchronize) {
             let renamedTarget = availableRenameTarget(for: target)
             actions.append(TransferPlanAction(
                 kind: .autoRename, sourceURL: source, targetURL: renamedTarget,
@@ -236,11 +246,19 @@ struct TransferPlanningService: Sendable {
         case .newerOnly:
             let sourceDate = sourceFingerprint.modificationDate ?? .distantPast
             let targetDate = targetFingerprint.modificationDate ?? .distantPast
-            selected = !targetFingerprint.isDirectory && sourceDate > targetDate
+            if let sourcePackage = sourceFingerprint.package, let targetPackage = targetFingerprint.package {
+                selected = sourcePackage.dates.contains { path, date in
+                    !path.isEmpty && date > (targetPackage.dates[path] ?? .distantPast)
+                } || (sourcePackage.dates.count == 1 && sourceDate > targetDate)
+            } else {
+                selected = !targetFingerprint.isDirectory && sourceDate > targetDate
+            }
             actionKind = selected ? .replace : .skip
         case .differentContents:
             if sourceFingerprint.isRegularFile, targetFingerprint.isRegularFile {
                 selected = try !binaryEqual(source, target, sourceSize: sourceFingerprint.size, targetSize: targetFingerprint.size)
+            } else if let sourcePackage = sourceFingerprint.package, let targetPackage = targetFingerprint.package {
+                selected = sourcePackage.digest != targetPackage.digest
             } else {
                 selected = false
             }
@@ -294,7 +312,7 @@ struct TransferPlanningService: Sendable {
         )
     }
 
-    static func checkedFingerprint(_ url: URL) throws -> TransferItemFingerprint? {
+    static func checkedFingerprint(_ url: URL, includesPackageContents: Bool = true) throws -> TransferItemFingerprint? {
         // Transfer validation must query the filesystem afresh.
         let attributes: [FileAttributeKey: Any]
         do {
@@ -303,12 +321,14 @@ struct TransferPlanningService: Sendable {
             return nil
         }
         let fileType = attributes[.type] as? FileAttributeType
+        let isPackage = fileType == .typeDirectory && ((try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) == true)
         return TransferItemFingerprint(
             isDirectory: fileType == .typeDirectory,
             isSymbolicLink: fileType == .typeSymbolicLink,
             isRegularFile: fileType == .typeRegular,
             size: (attributes[.size] as? NSNumber)?.int64Value,
-            modificationDate: attributes[.modificationDate] as? Date
+            modificationDate: attributes[.modificationDate] as? Date,
+            isPackage: isPackage, package: isPackage && includesPackageContents ? try PackageSnapshot.capture(url) : nil
         )
     }
 }
@@ -436,17 +456,26 @@ struct TransferExecutionService: Sendable {
                 }
             case .replace:
                 guard let source = action.sourceURL else { throw TransferPlanError.stalePlan }
-                guard let sourceFP = HistoryFingerprint.capture(source) else { throw TransferPlanError.stalePlan }
+                guard let sourceFP = HistoryFingerprint.capture(source, includesPackageContents: true) else {
+                    throw TransferPlanError.stalePlan
+                }
                 let staging = action.targetURL.deletingLastPathComponent()
                     .appendingPathComponent(".quadfinder-stage-\(UUID().uuidString)")
                 var replacedTrashURL: URL?
                 var published = false
                 do {
                     try FileManager.default.copyItem(at: source, to: staging)
+                    try Task.checkCancellation()
+                    guard try TransferPlanningService.checkedFingerprint(source) == action.sourceFingerprint,
+                          try TransferPlanningService.checkedFingerprint(action.targetURL) == action.targetFingerprint else {
+                        throw TransferPlanError.stalePlan
+                    }
                     replacedTrashURL = try trash(action.targetURL)
                     try FileManager.default.moveItem(at: staging, to: action.targetURL)
                     published = true
-                    guard let newFP = HistoryFingerprint.capture(action.targetURL) else { throw TransferPlanError.stalePlan }
+                    guard let newFP = HistoryFingerprint.capture(action.targetURL, includesPackageContents: true) else {
+                        throw TransferPlanError.stalePlan
+                    }
                     if plan.kind == .move { try FileManager.default.removeItem(at: source) }
                     steps.append(.replaced(source: source, target: action.targetURL, oldTrashURL: replacedTrashURL,
                                            sourceFingerprint: sourceFP, newFingerprint: newFP, movesSource: plan.kind == .move))

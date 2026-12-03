@@ -16,6 +16,7 @@ final class TransferPlanController: ObservableObject, Identifiable {
     let id = UUID()
     private(set) var request: TransferPlanRequest
     @Published var policy: TransferConflictPolicy = .newerOnly
+    @Published var expandsPackages = false
     @Published var plan: TransferExecutionPlan?
     @Published var inspectedActionID: UUID?
     @Published private(set) var state: State = .loading
@@ -58,11 +59,13 @@ final class TransferPlanController: ObservableObject, Identifiable {
         state = .loading
         let request = request
         let policy = policy
+        let expandsPackages = expandsPackages
         let planner = planner
         task = Task { [weak self] in
             do {
-                let plan = try await planner.makePlan(request, policy: policy)
-                guard !Task.isCancelled, let self, self.policy == policy else { return }
+                let plan = try await planner.makePlan(request, policy: policy, expandsPackages: expandsPackages)
+                guard !Task.isCancelled, let self, self.policy == policy,
+                      self.expandsPackages == expandsPackages else { return }
                 self.plan = plan
                 self.inspectedActionID = plan.actions.first?.id
                 self.state = .ready
@@ -147,6 +150,9 @@ struct TransferPlanView: View {
                 .frame(width: 230)
                 .onChange(of: controller.policy) { _, _ in controller.rebuild() }
                 .disabled(controller.isSubmitted)
+                Toggle(L10n.tr("パッケージの内容を展開"), isOn: $controller.expandsPackages)
+                    .onChange(of: controller.expandsPackages) { _, _ in controller.rebuild() }
+                    .disabled(controller.isSubmitted)
             }
             Text(policyExplanation)
                 .font(.callout).foregroundStyle(.secondary)

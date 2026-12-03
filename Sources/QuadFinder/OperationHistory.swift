@@ -74,12 +74,19 @@ struct HistoryFingerprint: Codable, Equatable, Sendable {
     let type: String
     let size: Int64
     let modificationDate: Date?
+    var packageDigest: String?
 
-    static func capture(_ url: URL) -> HistoryFingerprint? {
+    static func capture(_ url: URL, includesPackageContents: Bool = false) -> HistoryFingerprint? {
         guard let a = try? FileManager.default.attributesOfItem(atPath: url.path),
               let type = a[.type] as? FileAttributeType else { return nil }
+        var digest: String?
+        if includesPackageContents, type == .typeDirectory,
+           (try? url.resourceValues(forKeys: [.isPackageKey]).isPackage) == true {
+            guard let snapshot = try? PackageSnapshot.capture(url) else { return nil }
+            digest = snapshot.digest
+        }
         return .init(type: type.rawValue, size: (a[.size] as? NSNumber)?.int64Value ?? 0,
-                     modificationDate: a[.modificationDate] as? Date)
+                     modificationDate: a[.modificationDate] as? Date, packageDigest: digest)
     }
 }
 
@@ -193,7 +200,8 @@ final class OperationHistoryStore: ObservableObject {
         case .trashed(let original, let trash):
             guard let trash, FileManager.default.fileExists(atPath: trash.path), !FileManager.default.fileExists(atPath: original.path) else { throw HistoryError.unrestorable(original) }
         case .replaced(let source, let target, let old, _, let newFP, let moves):
-            guard HistoryFingerprint.capture(target) == newFP, let old, FileManager.default.fileExists(atPath: old.path),
+            guard HistoryFingerprint.capture(target, includesPackageContents: true) == newFP,
+                  let old, FileManager.default.fileExists(atPath: old.path),
                   !moves || !FileManager.default.fileExists(atPath: source.path) else { throw HistoryError.unrestorable(target) }
         case .edited(let file, let before, _, _, let afterFP):
             guard HistoryFingerprint.capture(file) == afterFP, FileManager.default.fileExists(atPath: before.path) else { throw HistoryError.stale(file) }
@@ -216,7 +224,8 @@ final class OperationHistoryStore: ObservableObject {
             guard FileManager.default.fileExists(atPath: from.path), !FileManager.default.fileExists(atPath: to.path) else { throw HistoryError.conflict(to) }
         case .trashed(let original, _): guard FileManager.default.fileExists(atPath: original.path) else { throw HistoryError.stale(original) }
         case .replaced(let source, let target, _, let sourceFP, _, _):
-            guard HistoryFingerprint.capture(source) == sourceFP, FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.stale(source) }
+            guard HistoryFingerprint.capture(source, includesPackageContents: true) == sourceFP,
+                  FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.stale(source) }
         case .edited(let file, _, let after, let beforeFP, _):
             guard HistoryFingerprint.capture(file) == beforeFP, FileManager.default.fileExists(atPath: after.path) else { throw HistoryError.stale(file) }
         }
@@ -245,7 +254,7 @@ final class OperationHistoryStore: ObservableObject {
             guard let trashURL, FileManager.default.fileExists(atPath: trashURL.path), !FileManager.default.fileExists(atPath: original.path) else { throw HistoryError.unrestorable(original) }
             try FileManager.default.moveItem(at: trashURL, to: original)
         case .replaced(let source, let target, let oldTrashURL, _, let newFingerprint, let movesSource):
-            guard HistoryFingerprint.capture(target) == newFingerprint, let oldTrashURL,
+            guard HistoryFingerprint.capture(target, includesPackageContents: true) == newFingerprint, let oldTrashURL,
                   FileManager.default.fileExists(atPath: oldTrashURL.path) else { throw HistoryError.unrestorable(target) }
             if movesSource {
                 guard !FileManager.default.fileExists(atPath: source.path) else { throw HistoryError.conflict(source) }
@@ -292,11 +301,14 @@ final class OperationHistoryStore: ObservableObject {
             var result: NSURL?; try FileManager.default.trashItem(at: original, resultingItemURL: &result)
             return .trashed(original: original, trashURL: result as URL?)
         case .replaced(let source, let target, _, let sourceFingerprint, _, let movesSource):
-            guard HistoryFingerprint.capture(source) == sourceFingerprint, FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.stale(source) }
+            guard HistoryFingerprint.capture(source, includesPackageContents: true) == sourceFingerprint,
+                  FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.stale(source) }
             var old: NSURL?; try FileManager.default.trashItem(at: target, resultingItemURL: &old)
             if movesSource { try FileManager.default.moveItem(at: source, to: target) }
             else { try FileManager.default.copyItem(at: source, to: target) }
-            guard let newFP = HistoryFingerprint.capture(target) else { throw HistoryError.stale(target) }
+            guard let newFP = HistoryFingerprint.capture(target, includesPackageContents: true) else {
+                throw HistoryError.stale(target)
+            }
             return .replaced(source: source, target: target, oldTrashURL: old as URL?,
                              sourceFingerprint: sourceFingerprint, newFingerprint: newFP, movesSource: movesSource)
         case .edited(let file, _, let after, let beforeFP, let afterFP):

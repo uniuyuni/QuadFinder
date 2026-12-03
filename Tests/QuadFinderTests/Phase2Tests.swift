@@ -201,6 +201,34 @@ struct Phase2StateTests {
         await queue.waitUntilIdle()
     }
 
+    @Test(arguments: [FileOperationKind.copy, .move])
+    func transfersQueueOnlyRootsOfExpandedTreeSelection(kind: FileOperationKind) async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let folder = directory.appendingPathComponent("parent", isDirectory: true)
+        let child = folder.appendingPathComponent("child", isDirectory: true)
+        let targetDirectory = directory.appendingPathComponent("destination", isDirectory: true)
+        try FileManager.default.createDirectory(at: child, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: false)
+
+        let queue = FileOperationQueue(fileSystem: ScriptedFileOperator())
+        let store = makeStore(queue: queue)
+        let source = store.state.activePaneID
+        store.setSelection([folder, child], in: source)
+        store.addPane()
+        let target = store.state.activePaneID
+        store.navigate(paneID: target, to: targetDirectory)
+        store.activate(source)
+
+        store.prepareExplicitTransfer(kind: kind)
+        store.prepareDrop(sourcePaneID: source, targetPaneID: target, targetDirectoryURL: targetDirectory,
+                          urls: [child, folder], intent: kind == .copy ? .copy : .move)
+        #expect(queue.jobs.count == 2)
+        #expect(queue.jobs.allSatisfy { $0.operation.kind == kind && $0.operation.sourceURLs.map(\.path) == [folder.path] })
+        #expect(store.pane(id: source)?.selectedURLs == [folder, child])
+        await queue.waitUntilIdle()
+    }
+
     @Test func moduleContextsNormalizeActivePinnedAndWindow() {
         let store = makeStore()
         store.addPane()

@@ -36,13 +36,18 @@ struct NativeFileDragBridgeTests {
         let provider = PaneDragItemProvider.makeBatch(payloads)
         #expect(provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier))
         let data: Data = try await withCheckedThrowingContinuation { continuation in
-            provider.loadDataRepresentation(forTypeIdentifier: UTType.quadFinderPaneBatch.identifier) { data, error in
-                if let data { continuation.resume(returning: data) }
-                else { continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
-            }
+            Self.readBatch(from: provider, continuation: continuation)
         }
         let decoded = try JSONDecoder().decode(PaneFileDragBatchPayload.self, from: data)
         #expect(decoded.payloads.map(\.url) == payloads.map(\.url))
+    }
+
+    private nonisolated static func readBatch(from provider: NSItemProvider,
+                                               continuation: CheckedContinuation<Data, any Error>) {
+        provider.loadDataRepresentation(forTypeIdentifier: UTType.quadFinderPaneBatch.identifier) { data, error in
+            if let data { continuation.resume(returning: data) }
+            else { continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
+        }
     }
 
     @Test func operationMasksRespectContextAndLinkModifier() {

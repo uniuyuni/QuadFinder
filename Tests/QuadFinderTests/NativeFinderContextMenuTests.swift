@@ -29,4 +29,23 @@ struct NativeFinderContextMenuTests {
         let openWith = try #require(menu.items.first { $0.title == "このアプリケーションで開く" })
         #expect(openWith.submenu?.items.last?.title == "その他…")
     }
+
+    @Test @MainActor func packageContentsIsImmediatelyAboveGetInfo() throws {
+        let package = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString + ".app", isDirectory: true)
+        try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: package) }
+        let target = Target()
+        let configuration = NativeFinderContextMenuConfiguration(
+            model: { clicked, selection in FinderContextActionModel(context: FinderContext(
+                selectedURLs: Array(selection), clickedURL: clicked, currentDirectory: package.deletingLastPathComponent(),
+                otherPaneCount: 0, clipboardContainsFiles: false)) },
+            perform: { _, _, _ in }, openWith: { _, _, _ in }
+        )
+        let menu = makeNativeFinderContextMenu(clickedURL: package, selection: [package],
+            configuration: configuration, target: target, action: #selector(Target.invoke(_:)))
+        let commands = menu.items.map { $0.representedObject as? String }
+        let packageIndex = try #require(commands.firstIndex(of: FinderContextAction.showPackageContents.rawValue))
+        #expect(commands.dropFirst(packageIndex + 1).first == FinderContextAction.getInfo.rawValue)
+    }
 }

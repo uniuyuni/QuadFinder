@@ -16,7 +16,7 @@ enum L10n {
     /// SwiftPM executables use `Bundle.module`, while the signed `.app`
     /// package keeps the generated resource bundle in Contents/Resources so
     /// it remains a valid macOS bundle. Prefer that packaged location.
-    private static let resources: Bundle = {
+    static let resources: Bundle = {
         if let url = Bundle.main.resourceURL?.appendingPathComponent("QuadFinder_QuadFinder.bundle"),
            let bundle = Bundle(url: url) {
             return bundle

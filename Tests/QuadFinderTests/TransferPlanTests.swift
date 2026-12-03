@@ -19,6 +19,133 @@ private actor SlowTransferQueueStub: FileOperating {
 }
 
 struct TransferPlanTests {
+    @Test func applicationPackagesAreComparedAndReplacedAsSingleItems() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let source = value.source.appendingPathComponent("Example.app/Contents")
+        let target = value.target.appendingPathComponent("Example.app/Contents")
+        for directory in [source, target] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try Data("new".utf8).write(to: source.appendingPathComponent("payload"))
+        try Data("old".utf8).write(to: target.appendingPathComponent("payload"))
+        let planner = TransferPlanningService()
+        for operation in [FileOperationKind.copy, .move] {
+            let request = request(kind: operation, source: value.source, target: value.target, names: ["Example.app"])
+            for policy in [TransferConflictPolicy.replace, .differentContents] {
+                let plan = try await planner.makePlan(request, policy: policy)
+                #expect(plan.actions.map(\.kind) == [.replace])
+                #expect(plan.actions.first?.sourceURL?.lastPathComponent == "Example.app")
+            }
+        }
+        let expanded = try await planner.makePlan(
+            request(kind: .copy, source: value.source, target: value.target, names: ["Example.app"]),
+            policy: .differentContents, expandsPackages: true
+        )
+        #expect(expanded.actions.map(\.kind) == [.merge, .merge, .replace])
+        #expect(expanded.actions.last?.targetURL.lastPathComponent == "payload")
+        try Data("new".utf8).write(to: target.appendingPathComponent("payload"))
+        let plan = try await planner.makePlan(
+            request(kind: .copy, source: value.source, target: value.target, names: ["Example.app"]),
+            policy: .differentContents
+        )
+        #expect(plan.actions.map(\.kind) == [.skip])
+    }
+
+    @Test func copyingAndMovingReplaceTheWholeApplicationPackage() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        for operation in [FileOperationKind.copy, .move] {
+            let name = operation == .copy ? "Copy.app" : "Move.app"
+            let source = value.source.appendingPathComponent(name).appendingPathComponent("Contents")
+            let target = value.target.appendingPathComponent(name).appendingPathComponent("Contents")
+            for directory in [source, target] {
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            }
+            try Data("new".utf8).write(to: source.appendingPathComponent("payload"))
+            try Data("obsolete".utf8).write(to: target.appendingPathComponent("old"))
+            var plan = try await TransferPlanningService().makePlan(
+                request(kind: operation, source: value.source, target: value.target, names: [name]), policy: .replace
+            )
+            #expect(plan.actions.map(\.kind) == [.replace])
+            plan.confirmationStage = 2
+            _ = try await TransferExecutionService().execute(plan, allowsOverwrite: true, allowsDelete: false)
+            #expect(try Data(contentsOf: target.appendingPathComponent("payload")) == Data("new".utf8))
+            #expect(!FileManager.default.fileExists(atPath: target.appendingPathComponent("old").path))
+            #expect(FileManager.default.fileExists(atPath: source.path) == (operation == .copy))
+        }
+    }
+
+    @Test func packageNewerPolicySeesNestedDatesAndConfirmedPlanRejectsNestedEdits() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let name = "Example.app"
+        let newPayload = value.source.appendingPathComponent(name + "/Contents/payload")
+        let oldPayload = value.target.appendingPathComponent(name + "/Contents/payload")
+        for url in [newPayload, oldPayload] {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("same".utf8).write(to: url)
+        }
+        let older = Date(timeIntervalSince1970: 1_700_000_000)
+        let newer = older.addingTimeInterval(10)
+        try FileManager.default.setAttributes([.modificationDate: newer], ofItemAtPath: newPayload.path)
+        for url in [value.source.appendingPathComponent(name), value.target.appendingPathComponent(name),
+                    newPayload.deletingLastPathComponent(), oldPayload.deletingLastPathComponent(), oldPayload] {
+            try FileManager.default.setAttributes([.modificationDate: older], ofItemAtPath: url.path)
+        }
+        var plan = try await TransferPlanningService().makePlan(
+            request(kind: .copy, source: value.source, target: value.target, names: [name]), policy: .newerOnly
+        )
+        #expect(plan.actions.map(\.kind) == [.replace])
+        plan.confirmationStage = 2
+        try Data("edit".utf8).write(to: oldPayload)
+        try FileManager.default.setAttributes([.modificationDate: older], ofItemAtPath: oldPayload.path)
+        await #expect(throws: TransferPlanError.stalePlan) {
+            try await TransferExecutionService().execute(plan, allowsOverwrite: true, allowsDelete: false)
+        }
+        #expect(try Data(contentsOf: oldPayload) == Data("edit".utf8))
+        #expect(try Data(contentsOf: newPayload) == Data("same".utf8))
+    }
+
+    @Test func aRegularFileCannotOverwriteASameNamedPackage() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let name = "Example.app"
+        let target = value.target.appendingPathComponent(name, isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
+        try Data().write(to: value.source.appendingPathComponent(name))
+        for policy in [TransferConflictPolicy.replace, .newerOnly, .synchronize] {
+            let plan = try await TransferPlanningService().makePlan(
+                request(kind: .copy, source: value.source, target: value.target, names: [name]), policy: policy
+            )
+            #expect(!plan.selectedActions.contains { $0.kind == .replace })
+            if policy == .replace { #expect(plan.selectedActions.map(\.kind) == [.autoRename]) }
+        }
+    }
+
+    @Test @MainActor func packageUndoRejectsEditsInsideTheNewPackage() async throws {
+        let value = try fixture()
+        defer { try? FileManager.default.removeItem(at: value.base) }
+        let name = "Example.app"
+        let source = value.source.appendingPathComponent(name, isDirectory: true)
+        let target = value.target.appendingPathComponent(name, isDirectory: true)
+        for package in [source, target] {
+            try FileManager.default.createDirectory(at: package, withIntermediateDirectories: false)
+            try Data("initial".utf8).write(to: package.appendingPathComponent("payload"))
+        }
+        var plan = try await TransferPlanningService().makePlan(
+            request(kind: .copy, source: value.source, target: value.target, names: [name]), policy: .replace
+        )
+        plan.confirmationStage = 2
+        let outcome = try await TransferExecutionService().execute(plan, allowsOverwrite: true, allowsDelete: false)
+        let journal = OperationHistoryStore(fileURL: value.base.appendingPathComponent("history.json"))
+        journal.record(.init(kind: .copy, summary: "package", steps: outcome.historySteps, itemCount: 1))
+        let payload = target.appendingPathComponent("payload")
+        try Data("changed".utf8).write(to: payload)
+        #expect(throws: HistoryError.self) { try journal.undo() }
+        #expect(try Data(contentsOf: payload) == Data("changed".utf8))
+    }
+
     private func fixture() throws -> (base: URL, source: URL, target: URL) {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let source = base.appendingPathComponent("source")

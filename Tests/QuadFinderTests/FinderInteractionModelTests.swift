@@ -5,6 +5,21 @@ import Testing
 
 @Suite("Finder interaction models")
 struct FinderInteractionModelTests {
+    @Test func newFolderUsesClickedDirectoryAndFallsBackForFilesAndBackground() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let nested = root.appendingPathComponent("nested", isDirectory: true)
+        let file = root.appendingPathComponent("file")
+        let app = root.appendingPathComponent("Example.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: root) }
+        #expect(NewFolderDestination.resolve(clicked: nested, currentDirectory: root) == nested)
+        #expect(NewFolderDestination.resolve(clicked: file, currentDirectory: root) == root)
+        #expect(NewFolderDestination.resolve(clicked: nil, currentDirectory: root) == root)
+        #expect(NewFolderDestination.resolve(clicked: app, currentDirectory: root) == root)
+    }
+
     @Test @MainActor func sidebarUsesCompactFinderDensity() {
         #expect(PersistentFinderSidebarView.compactRowHeight == 24)
         #expect(SidebarMetrics.iconSize == 16)

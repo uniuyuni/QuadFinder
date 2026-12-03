@@ -270,8 +270,11 @@ struct ModuleSettings: Codable, Equatable, Sendable {
     var imagePreview = ModuleConfiguration(isVisible: false, context: .active)
     var hexViewer = ModuleConfiguration(isVisible: false, context: .active)
     var textEditor = ModuleConfiguration(isVisible: false, context: .active)
+    var markdownViewer = ModuleConfiguration(isVisible: false, context: .active)
 
-    private enum CodingKeys: String, CodingKey { case selectionInfo, operationQueue, comparison, imagePreview, hexViewer, textEditor }
+    private enum CodingKeys: String, CodingKey {
+        case selectionInfo, operationQueue, comparison, imagePreview, hexViewer, textEditor, markdownViewer
+    }
 
     init() {}
 
@@ -288,6 +291,8 @@ struct ModuleSettings: Codable, Equatable, Sendable {
         hexViewer = try c.decodeIfPresent(ModuleConfiguration.self, forKey: .hexViewer)
             ?? ModuleConfiguration(isVisible: false, context: .active)
         textEditor = try c.decodeIfPresent(ModuleConfiguration.self, forKey: .textEditor)
+            ?? ModuleConfiguration(isVisible: false, context: .active)
+        markdownViewer = try c.decodeIfPresent(ModuleConfiguration.self, forKey: .markdownViewer)
             ?? ModuleConfiguration(isVisible: false, context: .active)
     }
 }
@@ -374,6 +379,7 @@ struct WorkspaceState: Codable, Equatable, Sendable {
             moduleSettings.textEditor.context = .active
         }
         moduleSettings.operationQueue.context = .window
+        moduleSettings.markdownViewer.context = .active
         if case .pair(let source, let target) = moduleSettings.comparison.context {
             if source == target || !validIDs.contains(source) || !validIDs.contains(target) {
                 moduleSettings.comparison.context = .active
@@ -596,8 +602,10 @@ enum PaneDragItemProvider {
             forTypeIdentifier: UTType.quadFinderPaneItem.identifier,
             visibility: .ownProcess
         ) { completion in
-            do { completion(try JSONEncoder().encode(payload), nil) }
-            catch { completion(nil, error) }
+            Task { @MainActor in
+                do { completion(try JSONEncoder().encode(payload), nil) }
+                catch { completion(nil, error) }
+            }
             return nil
         }
         return provider
@@ -611,8 +619,10 @@ enum PaneDragItemProvider {
             forTypeIdentifier: UTType.quadFinderPaneBatch.identifier,
             visibility: .ownProcess
         ) { completion in
-            do { completion(try JSONEncoder().encode(PaneFileDragBatchPayload(payloads: payloads)), nil) }
-            catch { completion(nil, error) }
+            Task { @MainActor in
+                do { completion(try JSONEncoder().encode(PaneFileDragBatchPayload(payloads: payloads)), nil) }
+                catch { completion(nil, error) }
+            }
             return nil
         }
         return provider

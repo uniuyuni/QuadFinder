@@ -111,7 +111,8 @@ struct PaneView: View {
                     selectAllVisible: {
                         workspace.setSelection(Set(browser.items.map(\.url)), in: paneID)
                     },
-                    transferSelection: { workspace.prepareExplicitTransfer(kind: $0) }
+                    transferSelection: { workspace.prepareExplicitTransfer(kind: $0) },
+                    performFinderAction: { performSelectionAction($0, pane: pane) }
                 )
                 .allowsHitTesting(false)
             }
@@ -120,6 +121,19 @@ struct PaneView: View {
             .onChange(of: pane.currentURL) { _, _ in loadCurrent() }
             .onChange(of: pane.activeTabID) { _, _ in loadCurrent() }
             .onChange(of: pane.showsHiddenFiles) { _, _ in loadCurrent() }
+            .onReceive(NotificationCenter.default.publisher(for: .quadFinderPaneMenuCommand)) { note in
+                guard workspace.state.activePaneID == paneID, let command = note.object as? PaneMenuCommand else { return }
+                switch command {
+                case .file(let action): _ = performSelectionAction(action, pane: pane)
+                case .addTab: workspace.addTab(to: paneID)
+                case .back: workspace.goBack(paneID: paneID)
+                case .forward: workspace.goForward(paneID: paneID)
+                case .parentFolder: workspace.goUp(paneID: paneID)
+                case .enterPath: enterFolderPath()
+                case .toggleHidden: workspace.updatePane(id: paneID) { $0.showsHiddenFiles.toggle() }
+                case .viewStyle(let style): setViewStyle(style)
+                }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .quadFinderDirectoryDidChange)) { note in
                 guard let changed = note.object as? URL else { return }
                 Task { await FolderSizeCalculator.invalidate(url: changed) }
@@ -325,7 +339,11 @@ struct PaneView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if browser.items.isEmpty && !browser.isLoading {
-            ContentUnavailableView(L10n.tr("空のフォルダ"), systemImage: "folder")
+            ContentUnavailableView {
+                Label(L10n.tr("空のフォルダ"), systemImage: "folder")
+            } actions: {
+                Button(L10n.tr("新規フォルダ…")) { createFolder(in: pane, directory: pane.currentURL) }
+            }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if pane.viewStyle == .list {
                 NativeFileTableView(
@@ -452,6 +470,10 @@ struct PaneView: View {
             },
             perform: { action, clicked, selection in
                 let urls = Array(PaneSelectionPolicy.contextTargets(clicked: clicked, selection: selection)).sorted { $0.path < $1.path }
+                if action == .newFolder {
+                    createFolder(in: pane, directory: NewFolderDestination.resolve(clicked: clicked, currentDirectory: pane.currentURL))
+                    return
+                }
                 performContextAction(action, urls: urls, pane: pane)
             },
             openWith: { applicationURL, clicked, selection in
@@ -539,8 +561,10 @@ struct PaneView: View {
         case .duplicate: duplicate(urls, in: pane)
         case .rename:
             if let url = urls.first { rename(url, in: pane) }
-        case .newFolder: createFolder(in: pane)
+        case .newFolder:
+            createFolder(in: pane, directory: pane.currentURL)
         case .trash: workspace.prepareTrash(urls: urls, paneID: paneID)
+        case .compress: workspace.compressArchive(urls, in: pane)
         case .getInfo:
             let model = GetInfoModel()
             model.load(urls: urls, bookmark: pane.accessBookmark)
@@ -555,7 +579,22 @@ struct PaneView: View {
         }
     }
 
-    private func createFolder(in pane: PaneState) {
+    private func performSelectionAction(_ action: FinderContextAction, pane: PaneState) -> Bool {
+        let urls = pane.selectedURLs.sorted { $0.path < $1.path }
+        let model = FinderContextActionModel(context: FinderContext(
+            selectedURLs: urls, clickedURL: nil, currentDirectory: pane.currentURL,
+            otherPaneCount: workspace.state.panes.count - 1, clipboardContainsFiles: false
+        ))
+        guard model.isEnabled(action) else { return false }
+        if action == .newFolder {
+            createFolder(in: pane, directory: pane.currentURL)
+        } else {
+            performContextAction(action, urls: urls, pane: pane)
+        }
+        return true
+    }
+
+    private func createFolder(in pane: PaneState, directory: URL) {
         let field = DialogTextField(string: L10n.tr("名称未設定フォルダ"))
         field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
         let alert = NSAlert()
@@ -567,21 +606,22 @@ struct PaneView: View {
         field.selectText(nil)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        workspace.performFileAction(title: L10n.tr("フォルダを作成できません"), directories: [pane.currentURL],
-                                    requestedURLs: [pane.currentURL], paneID: paneID, bookmark: pane.accessBookmark) { bookmark in
+        workspace.performFileAction(title: L10n.tr("フォルダを作成できません"), directories: [directory],
+                                    requestedURLs: [directory], paneID: paneID, bookmark: pane.accessBookmark) { bookmark in
             guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { throw FinderActionError.invalidName }
-            let destination = pane.currentURL.appendingPathComponent(name, isDirectory: true)
+            let destination = directory.appendingPathComponent(name, isDirectory: true)
             guard !FileManager.default.fileExists(atPath: destination.path) else {
                 throw FinderActionError.destinationConflict(destination)
             }
             try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: false)
             workspace.operationHistory.record(.init(kind: .newFolder, summary: L10n.tr("フォルダを作成"), steps: [.createdDirectory(destination)], itemCount: 1,
                                                     sourceBookmark: bookmark, targetBookmark: bookmark))
-            NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: pane.currentURL)
+            NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: directory)
         }
     }
 
     private func duplicate(_ urls: [URL], in pane: PaneState) {
+        let urls = PaneSelectionPolicy.recursiveOperationRoots(urls)
         var created: [HistoryStep] = []
         var completed = 0
         let directories = Array(Set(urls.map { $0.deletingLastPathComponent() }))

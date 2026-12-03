@@ -1,10 +1,30 @@
 import AppKit
+import CoreGraphics
 import SwiftUI
 import Testing
 @testable import QuadFinder
 
 @Suite("Native table selection and drag integration")
 struct NativeFileTableIntegrationTests {
+    @Test @MainActor func verticalMouseWheelDoesNotCarryHorizontalDrift() throws {
+        let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line,
+                                         wheelCount: 2, wheel1: -5, wheel2: -1, wheel3: 0))
+        let event = try #require(NSEvent(cgEvent: wheel))
+        #expect(event.scrollingDeltaX != 0)
+        let vertical = NativeFileScrollView.verticalWheelEvent(event)
+        #expect(vertical.scrollingDeltaX == 0)
+        #expect(vertical.scrollingDeltaY == event.scrollingDeltaY)
+
+        wheel.flags = .maskShift
+        let shifted = try #require(NSEvent(cgEvent: wheel))
+        #expect(NativeFileScrollView.verticalWheelEvent(shifted).scrollingDeltaX == shifted.scrollingDeltaX)
+
+        let trackpad = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                            wheelCount: 2, wheel1: -5, wheel2: -1, wheel3: 0))
+        let precise = try #require(NSEvent(cgEvent: trackpad))
+        #expect(NativeFileScrollView.verticalWheelEvent(precise).scrollingDeltaX == precise.scrollingDeltaX)
+    }
+
     @Test func unselectedMetadataDragIsSelectionButNameOrExistingSelectionCanDrag() {
         let selected = IndexSet([2, 4])
         #expect(NativeFileRowDragPolicy.canDrag(row: 1, nameHitRow: 1,

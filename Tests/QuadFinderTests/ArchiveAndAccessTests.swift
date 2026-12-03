@@ -46,6 +46,53 @@ struct ArchiveAndAccessTests {
         #expect(try manager.contentsOfDirectory(atPath: root.path) == ["broken.zip"])
     }
 
+    @Test func compressionRoundTripsMixedBranchesAndDoesNotOverwrite() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let left = root.appendingPathComponent("左", isDirectory: true)
+        let right = root.appendingPathComponent("Package.app", isDirectory: true)
+        try manager.createDirectory(at: left, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        try manager.createDirectory(at: right, withIntermediateDirectories: false)
+        let leftFile = left.appendingPathComponent("-文 書.md")
+        let rightFile = right.appendingPathComponent(leftFile.lastPathComponent)
+        let link = right.appendingPathComponent("link")
+        try Data("left".utf8).write(to: leftFile)
+        try Data("right".utf8).write(to: rightFile)
+        try manager.createSymbolicLink(atPath: link.path, withDestinationPath: "missing")
+        let existing = root.appendingPathComponent(L10n.tr("アーカイブ") + ".zip")
+        try Data("existing".utf8).write(to: existing)
+
+        let archive = try await ArchiveCompressionService.compress([leftFile, right, rightFile], paneRoot: root, bookmark: nil)
+        #expect(archive.lastPathComponent == L10n.tr("アーカイブ") + " 2.zip")
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "existing")
+        let extracted = try await ArchiveExtractionService.extract(archive, bookmark: nil)
+        #expect(try String(contentsOf: extracted.appendingPathComponent("左").appendingPathComponent(leftFile.lastPathComponent),
+                           encoding: .utf8) == "left")
+        let extractedPackage = extracted.appendingPathComponent("Package.app")
+        #expect(try String(contentsOf: extractedPackage.appendingPathComponent(rightFile.lastPathComponent), encoding: .utf8) == "right")
+        #expect(try manager.destinationOfSymbolicLink(atPath: extractedPackage.appendingPathComponent("link").path) == "missing")
+        #expect(try String(contentsOf: rightFile, encoding: .utf8) == "right")
+
+        let single = try await ArchiveCompressionService.compress([rightFile, right], paneRoot: root, bookmark: nil)
+        #expect(single.path == root.appendingPathComponent("Package.app.zip").path)
+    }
+
+    @Test func compressionDoesNotPublishWhenToolOmitsSpecialFile() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent("folder", isDirectory: true)
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        let pipe = folder.appendingPathComponent("pipe")
+        try #require(mkfifo(pipe.path, 0o600) == 0)
+        await #expect(throws: CocoaError.self) {
+            try await ArchiveCompressionService.compress([folder], paneRoot: root, bookmark: nil)
+        }
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == ["folder"])
+        #expect(try manager.contentsOfDirectory(atPath: folder.path) == ["pipe"])
+    }
+
     @Test func recognizesPermissionFailuresThroughTrashAndPartialOperationErrors() {
         let file = URL(fileURLWithPath: "/private/example.txt")
         let permission = NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
@@ -57,5 +104,64 @@ struct ArchiveAndAccessTests {
         #expect(FileAccessFailure.isPermissionDenied(CocoaError(.fileReadNoPermission)))
         #expect(!FileAccessFailure.isPermissionDenied(CocoaError(.fileWriteOutOfSpace)))
         #expect(!FileAccessFailure.isPermissionDenied(CocoaError(.fileNoSuchFile)))
+    }
+
+    @Test func simultaneousCompressionDoesNotArchiveAnotherJobsStaging() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let folder = root.appendingPathComponent("folder", isDirectory: true)
+        let data = folder.appendingPathComponent("sample")
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        try Data(repeating: 10, count: 8 * 1024 * 1024).write(to: data)
+        async let first = ArchiveCompressionService.compress([data], paneRoot: root, bookmark: nil)
+        async let second = ArchiveCompressionService.compress([folder], paneRoot: root, bookmark: nil)
+        let (_, archive) = try await (first, second)
+        let extracted = try await ArchiveExtractionService.extract(archive, bookmark: nil)
+        let entries = try manager.contentsOfDirectory(atPath: extracted.path)
+        #expect(entries.contains("sample"))
+        #expect(!entries.contains { $0.hasPrefix(".quadfinder-zip-") })
+    }
+
+    @Test func stageCleanupSurvivesMovingTheDestinationFolder() throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let original = root.appendingPathComponent("original", isDirectory: true)
+        let renamed = root.appendingPathComponent("renamed", isDirectory: true)
+        try manager.createDirectory(at: original, withIntermediateDirectories: true)
+        defer { try? manager.removeItem(at: root) }
+        #expect(throws: CocoaError(.fileWriteUnknown)) {
+            try ArchiveCompressionService.withStaging(in: original) { stage, _ in
+                try Data("partial archive".utf8).write(to: stage.appendingPathComponent("contents.zip"))
+                try manager.moveItem(at: original, to: renamed)
+                throw CocoaError(.fileWriteUnknown)
+            }
+        }
+        #expect(try manager.contentsOfDirectory(atPath: renamed.path).isEmpty)
+    }
+
+    @Test @MainActor func compressionRetriesRecognizedPermissionErrorsOnlyOnce() async throws {
+        var attempts: [Data?] = []
+        var requests = 0
+        let bookmark = Data([1])
+        let grant = Data([2])
+        await #expect(throws: CocoaError(.fileReadNoPermission)) {
+            try await ArchiveCompressionService.withAccessRetry(bookmark: bookmark) { _ in
+                requests += 1
+                return (grant, true)
+            } attempt: {
+                attempts.append($0)
+                throw CocoaError(.fileReadNoPermission)
+            }
+        }
+        #expect(attempts == [bookmark, grant])
+        #expect(requests == 1)
+        await #expect(throws: CocoaError(.fileWriteUnknown)) {
+            try await ArchiveCompressionService.withAccessRetry(bookmark: bookmark) { _ in
+                requests += 1
+                return (grant, true)
+            } attempt: { _ in throw CocoaError(.fileWriteUnknown) }
+        }
+        #expect(requests == 1)
     }
 }

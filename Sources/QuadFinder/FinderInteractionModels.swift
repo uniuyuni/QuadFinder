@@ -4,11 +4,19 @@ import Security
 import SwiftUI
 import UniformTypeIdentifiers
 
+enum NewFolderDestination {
+    static func resolve(clicked: URL?, currentDirectory: URL) -> URL {
+        guard let clicked, let values = try? clicked.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]),
+              values.isDirectory == true, values.isPackage != true else { return currentDirectory }
+        return clicked
+    }
+}
+
 // MARK: - Shared context-menu model
 
 enum FinderContextAction: String, CaseIterable, Identifiable, Sendable {
     case open, quickLook, openInNewTab, openInOtherPane
-    case cut, copy, paste, duplicate, rename, newFolder, trash
+    case cut, copy, paste, duplicate, rename, newFolder, compress, trash
     case getInfo, copyPath, revealInFinder, showPackageContents
     var id: String { rawValue }
 }
@@ -33,7 +41,7 @@ struct FinderContextActionModel: Sendable {
         let urls = context.effectiveURLs
         switch action {
         case .paste, .newFolder: return action == .newFolder || context.clipboardContainsFiles
-        case .open, .quickLook, .cut, .copy, .trash, .getInfo, .copyPath, .revealInFinder:
+        case .open, .quickLook, .cut, .copy, .compress, .trash, .getInfo, .copyPath, .revealInFinder:
             return !urls.isEmpty
         case .duplicate: return !urls.isEmpty
         case .rename: return urls.count == 1
@@ -157,7 +165,7 @@ struct PendingTrashRequest: Identifiable, Equatable, Sendable {
 
     init(id: UUID = UUID(), urls: [URL], origin: Origin, accessBookmark: Data? = nil) {
         self.id = id
-        self.urls = urls
+        self.urls = PaneSelectionPolicy.recursiveOperationRoots(urls)
         self.origin = origin
         self.accessBookmark = accessBookmark
     }
@@ -537,8 +545,14 @@ struct GetInfoSheet: View {
             }
             List(model.items) { item in
                 VStack(alignment: .leading, spacing: 8) {
-                    Label(item.url.lastPathComponent, systemImage: item.isDirectory ? "folder" : "doc")
-                        .font(.headline)
+                    HStack(spacing: 8) {
+                        Image(nsImage: NSWorkspace.shared.icon(forFile: item.url.path))
+                            .resizable()
+                            .scaledToFit()
+                            .frame(width: 32, height: 32)
+                            .accessibilityHidden(true)
+                        Text(item.url.lastPathComponent).font(.headline)
+                    }
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 4) {
                         GridRow(alignment: .top) {
                             Text(L10n.tr("場所")).foregroundStyle(.secondary)

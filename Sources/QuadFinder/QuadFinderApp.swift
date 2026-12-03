@@ -50,6 +50,13 @@ struct QuadFinderApp: App {
                     }
                 }
                     .keyboardShortcut("v", modifiers: [.command])
+                Button(L10n.tr("項目をここに移動")) {
+                    if AppCommandRouting.paneShortcutsAllowed {
+                        workspace.preparePasteFromClipboard(moving: true)
+                    }
+                }
+                .keyboardShortcut("v", modifiers: [.command, .option])
+                paneShortcut("パスをコピー", "c", modifiers: [.command, .option], command: .file(.copyPath))
                 Divider()
                 Button(L10n.tr("クイックルック")) {
                     if AppCommandRouting.workspaceCommandsAllowed { workspace.quickLookSelection() }
@@ -71,7 +78,14 @@ struct QuadFinderApp: App {
                     .keyboardShortcut("s", modifiers: [.command])
             }
             CommandGroup(after: .newItem) {
+                paneShortcut("新規タブ", "t", command: .addTab)
+                paneShortcut("新規フォルダ…", "n", modifiers: [.command, .shift], command: .file(.newFolder))
+                paneShortcut("開く", "o", command: .file(.open))
+                paneShortcut("情報を見る", "i", command: .file(.getInfo))
+                paneShortcut("複製", "d", command: .file(.duplicate))
                 Divider()
+            }
+            CommandGroup(after: .newItem) {
                 Button(L10n.tr("ペインを追加")) { workspace.addPane() }
                     .keyboardShortcut("n", modifiers: [.control, .option, .command])
                     .disabled(!workspace.canAddPane)
@@ -80,6 +94,18 @@ struct QuadFinderApp: App {
                     .disabled(!workspace.canClosePane)
                 Button(L10n.tr("閉じたペインを復元")) { workspace.restoreClosedPane() }
                     .disabled(workspace.recentlyClosedPane == nil || !workspace.canAddPane)
+            }
+            CommandGroup(after: .toolbar) {
+                paneShortcut("アイコン", "1", command: .viewStyle(.icons))
+                paneShortcut("リスト", "2", command: .viewStyle(.list))
+                paneShortcut("カラム", "3", command: .viewStyle(.columns))
+                paneShortcut("隠しファイルを表示", ".", modifiers: [.command, .shift], command: .toggleHidden)
+            }
+            CommandMenu(L10n.tr("移動")) {
+                paneShortcut("戻る", "[", command: .back)
+                paneShortcut("進む", "]", command: .forward)
+                paneShortcut("上位フォルダ", .upArrow, command: .parentFolder)
+                paneShortcut("パスを入力…", "g", modifiers: [.command, .shift], command: .enterPath)
             }
             CommandMenu(L10n.tr("ペイン")) {
                 Button(L10n.tr("次のペイン")) { workspace.activateNext() }
@@ -122,11 +148,25 @@ struct QuadFinderApp: App {
             }
         }
     }
+
+    private func paneShortcut(_ title: String, _ key: KeyEquivalent, modifiers: EventModifiers = .command,
+                              command: PaneMenuCommand) -> some View {
+        Button(L10n.tr(title)) {
+            guard AppCommandRouting.paneShortcutsAllowed else { return }
+            NotificationCenter.default.post(name: .quadFinderPaneMenuCommand, object: command)
+        }
+        .keyboardShortcut(key, modifiers: modifiers)
+    }
 }
 
 @MainActor
 enum AppCommandRouting {
     static var workspaceCommandsAllowed: Bool { !(NSApp.keyWindow is TransferPlanWindow) }
+
+    static var paneShortcutsAllowed: Bool {
+        guard workspaceCommandsAllowed, NSApp.modalWindow == nil, let window = NSApp.keyWindow else { return false }
+        return window.sheetParent == nil && window.attachedSheet == nil && !isTextInput(window.firstResponder)
+    }
 
     static func isTextInput(_ responder: NSResponder?) -> Bool {
         responder is NSTextView || responder is NSTextField

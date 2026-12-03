@@ -4,6 +4,14 @@ import Testing
 
 @Suite("Pane input routing")
 struct PaneInputRoutingTests {
+    @Test func finderKeysDistinguishOpeningRenamingAndOrdinaryNavigation() {
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        #expect(PaneInputRoutingPolicy.finderKeyAction(characters: down, modifiers: .command) == .open)
+        #expect(PaneInputRoutingPolicy.finderKeyAction(characters: down, modifiers: []) == nil)
+        #expect(PaneInputRoutingPolicy.finderKeyAction(characters: "\r", modifiers: []) == .rename)
+        #expect(PaneInputRoutingPolicy.finderKeyAction(characters: "\r", modifiers: .shift) == nil)
+    }
+
     @Test func pointerOpeningRequiresAnExplicitContentURL() {
         let url = URL(fileURLWithPath: "/tmp/selected")
         #expect(PointerOpenRequest(url: url, hitRegion: .content).contentURL == url)

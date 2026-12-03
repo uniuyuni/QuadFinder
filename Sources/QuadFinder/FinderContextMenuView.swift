@@ -29,12 +29,13 @@ struct FinderContextMenuView: View {
         Button(L10n.tr("名前を変更…")) { perform(.rename) }.disabled(!model.isEnabled(.rename))
         Button(L10n.tr("新規フォルダ…")) { perform(.newFolder) }.disabled(!model.isEnabled(.newFolder))
         Divider()
-        Button(L10n.tr("情報を見る")) { perform(.getInfo) }.disabled(!model.isEnabled(.getInfo))
-        Button(L10n.tr("パスをコピー")) { perform(.copyPath) }.disabled(!model.isEnabled(.copyPath))
-        Button(L10n.tr("Finderに表示")) { perform(.revealInFinder) }.disabled(!model.isEnabled(.revealInFinder))
         if model.isEnabled(.showPackageContents) {
             Button(L10n.tr("パッケージの内容を表示")) { perform(.showPackageContents) }
         }
+        Button(L10n.tr("情報を見る")) { perform(.getInfo) }.disabled(!model.isEnabled(.getInfo))
+        Button(L10n.tr("パスをコピー")) { perform(.copyPath) }.disabled(!model.isEnabled(.copyPath))
+        Button(L10n.tr("Finderに表示")) { perform(.revealInFinder) }.disabled(!model.isEnabled(.revealInFinder))
+        Button(L10n.tr("圧縮")) { perform(.compress) }.disabled(!model.isEnabled(.compress))
         Divider()
         Button(L10n.tr("ゴミ箱に入れる"), role: .destructive) { perform(.trash) }
             .disabled(!model.isEnabled(.trash))
