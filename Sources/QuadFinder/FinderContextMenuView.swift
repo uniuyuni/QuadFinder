@@ -33,6 +33,9 @@ struct FinderContextMenuView: View {
         if model.isEnabled(.showPackageContents) {
             Button(L10n.tr("パッケージの内容を表示")) { perform(.showPackageContents) }
         }
+        if model.isEnabled(.showOriginal) {
+            Button(L10n.tr("オリジナルを表示")) { perform(.showOriginal) }
+        }
         Button(L10n.tr("情報を見る")) { perform(.getInfo) }.disabled(!model.isEnabled(.getInfo))
         Button(L10n.tr("パスをコピー")) { perform(.copyPath) }.disabled(!model.isEnabled(.copyPath))
         Button(L10n.tr("Finderに表示")) { perform(.revealInFinder) }.disabled(!model.isEnabled(.revealInFinder))

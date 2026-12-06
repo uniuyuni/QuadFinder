@@ -125,6 +125,7 @@ enum FinderActionError: LocalizedError {
     case invalidName
     case destinationConflict(URL)
     case trashFailed(URL, Error)
+    case originalMissing(URL)
 
     var errorDescription: String? {
         switch self {
@@ -132,6 +133,7 @@ enum FinderActionError: LocalizedError {
         case .invalidName: L10n.tr("使用できない名前です。")
         case .destinationConflict(let url): L10n.format("同名の項目が既に存在します: %@", url.path)
         case .trashFailed(let url, let error): L10n.format("「%@」をゴミ箱に移動できませんでした。完全削除は行っていません。\n%@", url.lastPathComponent, error.localizedDescription)
+        case .originalMissing(let url): L10n.format("「%@」のオリジナルの項目が見つかりません。", url.lastPathComponent)
         }
     }
 }
@@ -780,6 +782,18 @@ struct AliasService: Sendable {
             }
         }
         return completed
+    }
+
+    /// The item an alias or symbolic link points to; it must still exist.
+    static func original(of alias: URL) throws -> URL {
+        guard let original = try? URL(resolvingAliasFileAt: alias),
+              (try? original.checkResourceIsReachable()) == true else { throw FinderActionError.originalMissing(alias) }
+        // Spell the folder as its listing does (/var -> /private/var) so the original matches its row.
+        let folder = original.deletingLastPathComponent()
+        guard let real = folder.withUnsafeFileSystemRepresentation({ $0.flatMap { realpath($0, nil) } }) else { return original }
+        defer { free(real) }
+        return URL(fileURLWithFileSystemRepresentation: real, isDirectory: true, relativeTo: nil)
+            .appendingPathComponent(original.lastPathComponent, isDirectory: original.hasDirectoryPath)
     }
 
     static func write(_ destination: URL, pointingTo source: URL) throws {

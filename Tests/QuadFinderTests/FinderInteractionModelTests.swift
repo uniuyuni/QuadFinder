@@ -127,6 +127,47 @@ struct FinderInteractionModelTests {
         #expect((try? created[0].resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true)
     }
 
+    @Test @MainActor func showOriginalOpensTheOriginalsFolderAndSelectsIt() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("folder", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let original = folder.appendingPathComponent("item")
+        try Data("x".utf8).write(to: original)
+        let alias = root.appendingPathComponent("alias"), link = root.appendingPathComponent("link")
+        try AliasService.write(alias, pointingTo: original)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: original)
+        func model(_ url: URL) -> FinderContextActionModel {
+            FinderContextActionModel(context: FinderContext(selectedURLs: [url], clickedURL: nil, currentDirectory: root,
+                                                            otherPaneCount: 0, clipboardContainsFiles: false))
+        }
+        #expect(model(alias).isEnabled(.showOriginal) && model(link).isEnabled(.showOriginal))
+        #expect(!model(original).isEnabled(.showOriginal) && !model(folder).isEnabled(.showOriginal))
+
+        let real = { (url: URL) in url.resolvingSymlinksInPath().path }
+        let store = WorkspaceStore(persistence: MemoryWorkspacePersistence(storage: .init()))
+        let pane = store.state.activePaneID
+        for item in [alias, link] {
+            store.navigate(paneID: pane, to: root)
+            store.showOriginal(of: item, in: pane)
+            #expect(real(store.pane(id: pane)!.currentURL) == real(folder))
+            #expect(store.pane(id: pane)!.selectedURLs.map(real) == [real(original)])
+            // The selection must use the listing's spelling, or the row is not highlighted.
+            let listed = try FileManager.default.contentsOfDirectory(at: store.pane(id: pane)!.currentURL, includingPropertiesForKeys: nil)
+            #expect(store.pane(id: pane)!.selectedURLs.isSubset(of: Set(listed)))
+            #expect(store.error == nil)
+        }
+
+        try FileManager.default.removeItem(at: original)
+        for item in [alias, link] {
+            store.navigate(paneID: pane, to: root)
+            store.showOriginal(of: item, in: pane)
+            #expect(store.error != nil)
+            #expect(store.pane(id: pane)!.currentURL == root)
+            store.error = nil
+        }
+    }
+
     @Test func createFolderChoosesUnusedNameWithoutOverwrite() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

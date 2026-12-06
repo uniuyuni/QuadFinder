@@ -96,6 +96,7 @@ struct NativeFileTableView: NSViewRepresentable {
         var parent: NativeFileTableView
         weak var table: NativeFileNSTableView?
         private var applyingSelection = false
+        private var revealer = SelectionRevealer()
         private var contextClickedURL: URL?
         fileprivate var permitsCurrentMouseDrag = true
         private var drop = NativeFileDropSession()
@@ -190,6 +191,7 @@ struct NativeFileTableView: NSViewRepresentable {
             applyingSelection = true
             table.selectRowIndexes(indexes, byExtendingSelection: false)
             applyingSelection = false
+            revealer.reveal(parent.selection, rows: indexes, in: table)
         }
 
         func reload(_ table: NSTableView) {
@@ -199,6 +201,7 @@ struct NativeFileTableView: NSViewRepresentable {
             let indexes = IndexSet(parent.items.indices.filter { parent.selection.contains(parent.items[$0].url) })
             table.selectRowIndexes(indexes, byExtendingSelection: false)
             applyingSelection = false
+            revealer.reveal(parent.selection, rows: indexes, in: table)
         }
 
         private func updateSortIndicator(_ table: NSTableView) {
@@ -373,5 +376,20 @@ enum NativeFileDropTarget {
     override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { false }
     override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
         owner?.dragEnded(session, operation: operation)
+    }
+}
+
+/// Scrolls to a selection made elsewhere (Show Original, a new item) once its
+/// rows are listed. A selection that already shows a row is left where it is.
+struct SelectionRevealer {
+    private var revealed: Set<URL> = []
+
+    @MainActor mutating func reveal(_ selection: Set<URL>, rows: IndexSet, in table: NSTableView) {
+        guard selection != revealed else { return }
+        if selection.isEmpty { revealed = []; return }
+        guard let first = rows.first else { return }
+        revealed = selection
+        let visible = table.rows(in: table.visibleRect)
+        if !rows.contains(where: { NSLocationInRange($0, visible) }) { table.scrollRowToVisible(first) }
     }
 }

@@ -62,6 +62,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
         var parent: NativeTreeOutlineView
         weak var outline: NativeFileNSOutlineView?
         private var applyingSelection = false
+        private var revealer = SelectionRevealer()
         private var contextClickedURL: URL?
         fileprivate var permitsCurrentMouseDrag = true
         private var drop = NativeFileDropSession()
@@ -161,6 +162,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
             guard let outline else { return }
             let indexes = IndexSet(parent.rows.indices.filter { parent.selection.contains(parent.rows[$0].item.url) })
             applyingSelection = true; outline.selectRowIndexes(indexes, byExtendingSelection: false); applyingSelection = false
+            revealer.reveal(parent.selection, rows: indexes, in: outline)
         }
         func reload(_ outline: NSOutlineView) {
             updateNativeSortIndicator(on: outline, sort: parent.sortDescriptor)
@@ -169,6 +171,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
             let indexes = IndexSet(parent.rows.indices.filter { parent.selection.contains(parent.rows[$0].item.url) })
             outline.selectRowIndexes(indexes, byExtendingSelection: false)
             applyingSelection = false
+            revealer.reveal(parent.selection, rows: indexes, in: outline)
         }
         func dragEnded(_ session: NSDraggingSession, operation: NSDragOperation) {
             guard operation.contains(.delete) else { return }

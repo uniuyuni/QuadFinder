@@ -25,14 +25,14 @@ func makeNativeFinderContextMenu(
     let groups: [[(String, FinderContextAction)]] = [
         [(L10n.tr("開く"), .open), (L10n.tr("クイックルック"), .quickLook), (L10n.tr("新規タブで開く"), .openInNewTab)],
         [(L10n.tr("カット"), .cut), (L10n.tr("コピー"), .copy), (L10n.tr("貼り付け"), .paste), (L10n.tr("複製"), .duplicate), (L10n.tr("名前を変更…"), .rename), (L10n.tr("新規フォルダ…"), .newFolder), (L10n.tr("空のファイルを作る…"), .newFile)],
-        [(L10n.tr("パッケージの内容を表示"), .showPackageContents), (L10n.tr("情報を見る"), .getInfo), (L10n.tr("パスをコピー"), .copyPath), (L10n.tr("Finderに表示"), .revealInFinder), (L10n.tr("圧縮"), .compress)],
+        [(L10n.tr("パッケージの内容を表示"), .showPackageContents), (L10n.tr("オリジナルを表示"), .showOriginal), (L10n.tr("情報を見る"), .getInfo), (L10n.tr("パスをコピー"), .copyPath), (L10n.tr("Finderに表示"), .revealInFinder), (L10n.tr("圧縮"), .compress)],
         [(L10n.tr("ゴミ箱に入れる"), .trash)]
     ]
     for (groupIndex, group) in groups.enumerated() {
         if groupIndex > 0 { menu.addItem(.separator()) }
         for (title, finderAction) in group {
             let enabled = model.isEnabled(finderAction)
-            if finderAction == .showPackageContents, !enabled { continue }
+            if [.showPackageContents, .showOriginal].contains(finderAction), !enabled { continue }
             let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
             item.target = target
             item.representedObject = finderAction.rawValue

@@ -414,6 +414,17 @@ final class WorkspaceStore: ObservableObject {
         }
     }
 
+    /// Finder's "Show Original": opens the original's folder in this pane and selects it.
+    func showOriginal(of alias: URL, in paneID: UUID) {
+        do {
+            let original = try AliasService.original(of: alias)
+            navigate(paneID: paneID, to: original.deletingLastPathComponent())
+            setSelection([original], in: paneID)
+        } catch {
+            self.error = UserFacingError(title: L10n.tr("オリジナルを表示できません"), message: error.localizedDescription)
+        }
+    }
+
     /// Changes the requested pane only after the user-entered folder path has
     /// been normalized and completely validated.
     @discardableResult

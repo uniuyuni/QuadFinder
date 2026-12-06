@@ -92,6 +92,7 @@ struct QuadFinderApp: App {
                 paneShortcut("開く", "o", command: .file(.open))
                 paneShortcut("情報を見る", "i", command: .file(.getInfo))
                 paneShortcut("複製", "d", command: .file(.duplicate))
+                paneShortcut("オリジナルを表示", "r", command: .file(.showOriginal))
                 Divider()
             }
             CommandGroup(after: .newItem) {

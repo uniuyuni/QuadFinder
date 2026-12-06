@@ -550,3 +550,6 @@
 "ファイルを作成" = "Created file";
 "ファイルを作成できません" = "Could Not Create File";
 "%@ のエイリアス" = "%@ alias";
+"オリジナルを表示" = "Show Original";
+"オリジナルを表示できません" = "Can’t Show Original";
+"「%@」のオリジナルの項目が見つかりません。" = "The original item for “%@” can’t be found.";

@@ -17,7 +17,7 @@ enum NewFolderDestination {
 enum FinderContextAction: String, CaseIterable, Identifiable, Sendable {
     case open, quickLook, openInNewTab, openInOtherPane
     case cut, copy, paste, duplicate, rename, newFolder, newFile, compress, trash
-    case getInfo, copyPath, revealInFinder, showPackageContents
+    case getInfo, copyPath, revealInFinder, showPackageContents, showOriginal
     var id: String { rawValue }
 }
 
@@ -52,6 +52,9 @@ struct FinderContextActionModel: Sendable {
             return urls.count == 1 && isDirectory(urls[0]) && context.otherPaneCount > 0
         case .showPackageContents:
             return urls.count == 1 && isPackage(urls[0])
+        case .showOriginal:
+            // isAliasFile is also true for symbolic links.
+            return urls.count == 1 && (try? urls[0].resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true
         }
     }
 

@@ -608,6 +608,8 @@ struct PaneView: View {
             NSWorkspace.shared.activateFileViewerSelecting(urls)
         case .showPackageContents:
             if let url = urls.first { workspace.navigate(paneID: paneID, to: url) }
+        case .showOriginal:
+            if let url = urls.first { workspace.showOriginal(of: url, in: paneID) }
         }
     }
 
