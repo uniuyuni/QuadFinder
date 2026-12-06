@@ -114,11 +114,32 @@ struct FileSortDescriptor: Codable, Equatable, Sendable {
     }
 }
 
+/// Identifies one search page in a tab's history. Runtime only: never saved.
+struct PaneSearchPageID: Hashable, Sendable {
+    let rawValue = UUID()
+}
+
+/// One stop in a tab's back/forward history: a folder, or a search page started in `root`.
+enum TabHistoryPoint: Equatable, Sendable {
+    case folder(URL)
+    case search(PaneSearchPageID, root: URL)
+
+    var url: URL {
+        switch self {
+        case .folder(let url): url
+        case .search(_, let root): root
+        }
+    }
+}
+
 struct TabState: Identifiable, Codable, Equatable, Sendable {
     var id: UUID
-    var currentURL: URL
-    var backwardHistory: [URL]
-    var forwardHistory: [URL]
+    /// The folder shown, or the search root while a search page is shown.
+    /// Only `move(to:)`, `goBack()` and `goForward()` change the location and history.
+    private(set) var currentURL: URL
+    private(set) var currentSearchPageID: PaneSearchPageID?
+    private(set) var backwardHistory: [TabHistoryPoint]
+    private(set) var forwardHistory: [TabHistoryPoint]
     var selectedURLs: Set<URL>
     var viewStyle: FileViewStyle
     var showsHiddenFiles: Bool
@@ -126,11 +147,12 @@ struct TabState: Identifiable, Codable, Equatable, Sendable {
     var accessBookmark: Data?
     var sortDescriptor: FileSortDescriptor
 
-    init(id: UUID = UUID(), currentURL: URL) {
+    init(id: UUID = UUID(), currentURL: URL, backwardHistory: [URL] = [], forwardHistory: [URL] = []) {
         self.id = id
         self.currentURL = currentURL
-        self.backwardHistory = []
-        self.forwardHistory = []
+        self.currentSearchPageID = nil
+        self.backwardHistory = backwardHistory.map(TabHistoryPoint.folder)
+        self.forwardHistory = forwardHistory.map(TabHistoryPoint.folder)
         self.selectedURLs = []
         self.viewStyle = .list
         self.showsHiddenFiles = false
@@ -139,6 +161,58 @@ struct TabState: Identifiable, Codable, Equatable, Sendable {
         self.sortDescriptor = FileSortDescriptor()
     }
 
+    var currentPoint: TabHistoryPoint {
+        currentSearchPageID.map { .search($0, root: currentURL) } ?? .folder(currentURL)
+    }
+
+    private mutating func setCurrent(_ point: TabHistoryPoint) {
+        currentURL = point.url
+        if case .search(let id, _) = point { currentSearchPageID = id } else { currentSearchPageID = nil }
+    }
+
+    /// Moves to `point`. A different point is pushed onto Back and clears Forward,
+    /// even when only the kind differs (a search page and its root folder).
+    mutating func move(to point: TabHistoryPoint, recordHistory: Bool = true) {
+        let current = currentPoint
+        if recordHistory, point != current {
+            backwardHistory.append(current)
+            forwardHistory.removeAll()
+        }
+        setCurrent(point)
+    }
+
+    @discardableResult
+    mutating func goBack() -> Bool {
+        guard let point = backwardHistory.popLast() else { return false }
+        forwardHistory.append(currentPoint)
+        setCurrent(point)
+        return true
+    }
+
+    @discardableResult
+    mutating func goForward() -> Bool {
+        guard let point = forwardHistory.popLast() else { return false }
+        backwardHistory.append(currentPoint)
+        setCurrent(point)
+        return true
+    }
+
+    /// The tab as it may leave the live workspace (saved, put in a pane set, kept
+    /// as a closed pane, duplicated): search points become their root folders,
+    /// adjacent repeats collapse, and a history end equal to the current folder goes.
+    func foldersOnly() -> TabState {
+        func folders(_ points: [TabHistoryPoint]) -> [TabHistoryPoint] {
+            var result: [TabHistoryPoint] = []
+            for point in points where result.last?.url != point.url { result.append(.folder(point.url)) }
+            if result.last?.url == currentURL { result.removeLast() }
+            return result
+        }
+        var tab = self
+        tab.currentSearchPageID = nil
+        tab.backwardHistory = folders(backwardHistory)
+        tab.forwardHistory = folders(forwardHistory)
+        return tab
+    }
 
     private enum CodingKeys: String, CodingKey {
         case id, currentURL, backwardHistory, forwardHistory, selectedURLs, viewStyle
@@ -149,14 +223,31 @@ struct TabState: Identifiable, Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(UUID.self, forKey: .id)
         currentURL = try container.decode(URL.self, forKey: .currentURL)
-        backwardHistory = try container.decodeIfPresent([URL].self, forKey: .backwardHistory) ?? []
-        forwardHistory = try container.decodeIfPresent([URL].self, forKey: .forwardHistory) ?? []
+        currentSearchPageID = nil
+        backwardHistory = (try container.decodeIfPresent([URL].self, forKey: .backwardHistory) ?? []).map(TabHistoryPoint.folder)
+        forwardHistory = (try container.decodeIfPresent([URL].self, forKey: .forwardHistory) ?? []).map(TabHistoryPoint.folder)
         selectedURLs = try container.decodeIfPresent(Set<URL>.self, forKey: .selectedURLs) ?? []
         viewStyle = try container.decodeIfPresent(FileViewStyle.self, forKey: .viewStyle) ?? .list
         showsHiddenFiles = try container.decodeIfPresent(Bool.self, forKey: .showsHiddenFiles) ?? false
         scrollAnchor = try container.decodeIfPresent(URL.self, forKey: .scrollAnchor)
         accessBookmark = try container.decodeIfPresent(Data.self, forKey: .accessBookmark)
         sortDescriptor = try container.decodeIfPresent(FileSortDescriptor.self, forKey: .sortDescriptor) ?? FileSortDescriptor()
+    }
+
+    /// Writes the folders-only form with the original keys, so older versions read it.
+    func encode(to encoder: Encoder) throws {
+        let tab = foldersOnly()
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(tab.id, forKey: .id)
+        try container.encode(tab.currentURL, forKey: .currentURL)
+        try container.encode(tab.backwardHistory.map(\.url), forKey: .backwardHistory)
+        try container.encode(tab.forwardHistory.map(\.url), forKey: .forwardHistory)
+        try container.encode(tab.selectedURLs, forKey: .selectedURLs)
+        try container.encode(tab.viewStyle, forKey: .viewStyle)
+        try container.encode(tab.showsHiddenFiles, forKey: .showsHiddenFiles)
+        try container.encodeIfPresent(tab.scrollAnchor, forKey: .scrollAnchor)
+        try container.encodeIfPresent(tab.accessBookmark, forKey: .accessBookmark)
+        try container.encode(tab.sortDescriptor, forKey: .sortDescriptor)
     }
 }
 
@@ -173,17 +264,19 @@ struct PaneState: Identifiable, Codable, Equatable, Sendable {
     }
 
     var activeTabIndex: Int { tabs.firstIndex { $0.id == activeTabID } ?? 0 }
-    var currentURL: URL {
-        get { tabs[activeTabIndex].currentURL }
-        set { tabs[activeTabIndex].currentURL = newValue }
+    var currentURL: URL { tabs[activeTabIndex].currentURL }
+    var currentSearchPageID: PaneSearchPageID? { tabs[activeTabIndex].currentSearchPageID }
+    var backwardHistory: [TabHistoryPoint] { tabs[activeTabIndex].backwardHistory }
+    var forwardHistory: [TabHistoryPoint] { tabs[activeTabIndex].forwardHistory }
+    mutating func move(to point: TabHistoryPoint, recordHistory: Bool = true) {
+        tabs[activeTabIndex].move(to: point, recordHistory: recordHistory)
     }
-    var backwardHistory: [URL] {
-        get { tabs[activeTabIndex].backwardHistory }
-        set { tabs[activeTabIndex].backwardHistory = newValue }
-    }
-    var forwardHistory: [URL] {
-        get { tabs[activeTabIndex].forwardHistory }
-        set { tabs[activeTabIndex].forwardHistory = newValue }
+    @discardableResult mutating func goBack() -> Bool { tabs[activeTabIndex].goBack() }
+    @discardableResult mutating func goForward() -> Bool { tabs[activeTabIndex].goForward() }
+    func foldersOnly() -> PaneState {
+        var pane = self
+        pane.tabs = tabs.map { $0.foldersOnly() }
+        return pane
     }
     var selectedURLs: Set<URL> {
         get { tabs[activeTabIndex].selectedURLs }
@@ -231,9 +324,11 @@ struct PaneState: Identifiable, Codable, Equatable, Sendable {
             activeTabID = try container.decodeIfPresent(UUID.self, forKey: .activeTabID) ?? decodedTabs[0].id
         } else {
             let url = try container.decode(URL.self, forKey: .currentURL)
-            var tab = TabState(currentURL: url)
-            tab.backwardHistory = try container.decodeIfPresent([URL].self, forKey: .backwardHistory) ?? []
-            tab.forwardHistory = try container.decodeIfPresent([URL].self, forKey: .forwardHistory) ?? []
+            var tab = TabState(
+                currentURL: url,
+                backwardHistory: try container.decodeIfPresent([URL].self, forKey: .backwardHistory) ?? [],
+                forwardHistory: try container.decodeIfPresent([URL].self, forKey: .forwardHistory) ?? []
+            )
             tab.selectedURLs = try container.decodeIfPresent(Set<URL>.self, forKey: .selectedURLs) ?? []
             tab.viewStyle = try container.decodeIfPresent(FileViewStyle.self, forKey: .viewStyle) ?? .list
             tab.showsHiddenFiles = try container.decodeIfPresent(Bool.self, forKey: .showsHiddenFiles) ?? false
@@ -341,6 +436,12 @@ struct WorkspaceState: Codable, Equatable, Sendable {
 
     var orderedPaneIDs: [UUID] {
         PaneSlot.allCases.compactMap { slots[$0] }
+    }
+
+    func foldersOnly() -> WorkspaceState {
+        var state = self
+        state.panes = panes.map { $0.foldersOnly() }
+        return state
     }
 
     mutating func normalize() {

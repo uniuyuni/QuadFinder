@@ -30,7 +30,7 @@ final class PaneSetStore: ObservableObject {
         let paneSet = NamedPaneSet(
             id: UUID(),
             name: trimmed.isEmpty ? L10n.tr("名称未設定") : trimmed,
-            workspace: workspace,
+            workspace: workspace.foldersOnly(),
             createdAt: Date()
         )
         try FileManager.default.createDirectory(at: directoryURL, withIntermediateDirectories: true)

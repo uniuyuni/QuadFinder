@@ -142,6 +142,16 @@ EGM の構想レビューで、同一URL上の履歴地点、非表示結果だ�
 - ディスク：作業中に Mac のディスクが満杯になった。うにさんが空けた後は54 GB 空いている。検証コピーのビルド用フォルダ2つ（計733 MB）の削除は許可されたが、権限設定で止められたため残している。
 - Ponytail 変更レビュー（自分で確認）：必ず直す点なし。気になる点：分解形の名前は比較用の文字列を別に持つため、そうした行の使用量が増える（未測定）。
 
+## 実装手順3（履歴の地点）2026年12月7日
+
+- うにさんの判断：実機での表の目視（中断行の高さ、文字の太さ）は後回し。保留として残す。
+- `Models.swift`：`PaneSearchPageID`、`TabHistoryPoint`（`folder`／`search(_, root:)`）を追加した。`TabState` の `currentURL`・`currentSearchPageID`・両方向の履歴を `private(set)` にし、変更は `move(to:recordHistory:)`・`goBack()`・`goForward()` だけにした。`foldersOnly()` は設計書の3例どおりに変換する。`encode(to:)` を自前にし、変換後の値を従来のキーと `[URL]` で書く（保存形式は不変）。`PaneState` の `currentURL`・履歴は読み取り専用になり、`move`・`goBack`・`goForward`・`foldersOnly` を転送する。`WorkspaceState.foldersOnly()` も追加した。
+- `WorkspaceStore.swift`：`navigate`・`goBack`・`goForward`・`relocatePanesAfterEject` を `move` などに置き換えた。`transferTab(copy: true)` と `closePane` で `foldersOnly()` を使う。`PaneSetStore.save` は `foldersOnly()` した値をディスクとメモリの両方に持つ。
+- 検索ページはまだ作られない（手順4）。今は `search` の地点はテストでだけ現れる。
+- テスト：新規 `TabHistoryPointTests.swift`（4件）。検索ページと同じURLのフォルダが別地点になること、`foldersOnly()` の3例、保存データにページIDが入らず旧形式の構造体で読めること、複製・閉じたペイン・ペインセットでは検索の地点が落ち、移動では残ること。既存テスト2件を地点の型に合わせた（`WorkspaceStateTests`、`Phase2Tests`）。
+- 検証：プロジェクトの `.build` は移動前のパスでビルドされていて使えないため、`--scratch-path .build-debug`（`.gitignore` に追加）で `swift build --build-tests` と `swift test --skip-build --no-parallel` を実行した。Swift Testing 338件、XCTest 19件すべて成功（約2分40秒）。pixi のマニフェストがプロジェクトに無いため swift を直接使った。
+- Ponytail 変更レビュー（自分で確認）：指摘なし。取り出し時の移動は、現在地と同じ場合に履歴へ積まなくなったが、対象は取り出したボリューム上のペインだけなのでホームと一致しない。
+
 ## 次にやること
 
 1. （完了）確認事項3点と設計の了承。実装手順1。
@@ -150,4 +160,6 @@ EGM の構想レビューで、同一URL上の履歴地点、非表示結果だ�
 4. （完了）対策2の実装と測定。英数字名は基準内、日本語名は基準外。
 5. （完了）案A の実装と測定、通常表示の並べ替えの共通化。
 6. （完了）半角カナ・全角英数字を含む名前の並べ替え。初回の一致確認を起動時に裏へ移した。
-7. 30万行の測り直しは不要（うにさん、2026年12月6日）。残り：実機で表の見た目（中断行の高さ、文字の太さ）を目視する。分解形の日本語名が多い場合の使用量は必要なら測る。その後、手順3（履歴の地点）へ進む。
+7. （完了）手順3（履歴の地点）。
+8. 手順4（検索ページと同期点）：`PaneSearchPageStore`、ペインごとの実行器と走査ID、`state.didSet` の同期点、`isPaneSearching` の再定義、`PaneView` の表示切り替えとタブのラベル。設計書の「検索ページと結果の保持」「走査と中断」「検索表示中のペイン」「表示とフォーカス」の節に従う。
+- 保留：実機で表の見た目（中断行の高さ、文字の太さ）の目視（うにさんの判断で後回し、2026年12月7日）。分解形の日本語名が多い場合の使用量は必要なら測る。

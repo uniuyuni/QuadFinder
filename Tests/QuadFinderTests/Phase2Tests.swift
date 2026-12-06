@@ -347,7 +347,7 @@ struct PaneSetStoreTests {
         )
         store.applyPaneSet(saved.id)
         #expect(store.state == savedState)
-        store.updatePane(id: savedState.panes[0].id) { $0.currentURL = URL(fileURLWithPath: "/tmp/changed") }
+        store.updatePane(id: savedState.panes[0].id) { $0.move(to: .folder(URL(fileURLWithPath: "/tmp/changed"))) }
         store.setRatios(vertical: 0.7, horizontal: 0.3)
         store.applyPaneSet(saved.id)
         #expect(store.state == savedState)

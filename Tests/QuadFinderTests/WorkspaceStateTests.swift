@@ -127,12 +127,12 @@ struct WorkspaceStateTests {
 
         store.goBack(paneID: paneID)
         #expect(store.pane(id: paneID)?.currentURL == first)
-        #expect(store.pane(id: paneID)?.forwardHistory == [second])
+        #expect(store.pane(id: paneID)?.forwardHistory == [.folder(second)])
 
         store.goForward(paneID: paneID)
         #expect(store.pane(id: paneID)?.currentURL == second)
         #expect(store.pane(id: paneID)?.forwardHistory.isEmpty == true)
-        #expect(store.pane(id: paneID)?.backwardHistory.last == first)
+        #expect(store.pane(id: paneID)?.backwardHistory.last == .folder(first))
     }
 
     @Test func ordinaryNavigationAfterBackClearsForwardHistoryOnlyInThatPane() {

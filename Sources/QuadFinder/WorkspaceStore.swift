@@ -246,7 +246,10 @@ final class WorkspaceStore: ObservableObject {
               let tabIndex = state.panes[sourceIndex].tabs.firstIndex(where: { $0.id == tabID }) else { return }
         if !copy && state.panes[sourceIndex].tabs.count == 1 { return }
         var tab = state.panes[sourceIndex].tabs[tabIndex]
-        if copy { tab.id = UUID() }
+        if copy {
+            tab = tab.foldersOnly()
+            tab.id = UUID()
+        }
         state.panes[targetIndex].tabs.append(tab)
         state.panes[targetIndex].activeTabID = tab.id
         if !copy {
@@ -328,7 +331,7 @@ final class WorkspaceStore: ObservableObject {
         let wasActive = state.activePaneID == id
         let visualIDs = state.orderedPaneIDs
         let closedVisualIndex = visualIDs.firstIndex(of: id) ?? 0
-        recentlyClosedPane = (state.panes[paneIndex], slot)
+        recentlyClosedPane = (state.panes[paneIndex].foldersOnly(), slot)
         state.panes.remove(at: paneIndex)
         state.slots[slot] = nil
         compactSlots()
@@ -393,11 +396,7 @@ final class WorkspaceStore: ObservableObject {
     func navigate(paneID: UUID, to url: URL, recordHistory: Bool = true, bookmark: Data? = nil, propagateLinks: Bool = true) {
         let previousURL = pane(id: paneID)?.currentURL
         updatePane(id: paneID) { pane in
-            if recordHistory, pane.currentURL != url {
-                pane.backwardHistory.append(pane.currentURL)
-                pane.forwardHistory.removeAll()
-            }
-            pane.currentURL = url
+            pane.move(to: .folder(url), recordHistory: recordHistory)
             pane.selectedURLs.removeAll()
             if let bookmark { pane.accessBookmark = bookmark }
         }
@@ -449,9 +448,7 @@ final class WorkspaceStore: ObservableObject {
         let affected = state.panes.filter { Self.contains($0.currentURL, in: volumeURL) }.map(\.id)
         for paneID in affected {
             updatePane(id: paneID) { pane in
-                pane.backwardHistory.append(pane.currentURL)
-                pane.forwardHistory.removeAll()
-                pane.currentURL = homeURL
+                pane.move(to: .folder(homeURL))
                 pane.selectedURLs.removeAll()
                 pane.scrollAnchor = nil
                 pane.accessBookmark = nil
@@ -548,9 +545,7 @@ final class WorkspaceStore: ObservableObject {
 
     func goBack(paneID: UUID) {
         updatePane(id: paneID) { pane in
-            guard let url = pane.backwardHistory.popLast() else { return }
-            pane.forwardHistory.append(pane.currentURL)
-            pane.currentURL = url
+            guard pane.goBack() else { return }
             pane.selectedURLs.removeAll()
         }
         if paneID == state.activePaneID { QuickLookPresenter.shared.reloadSelection([]) }
@@ -558,9 +553,7 @@ final class WorkspaceStore: ObservableObject {
 
     func goForward(paneID: UUID) {
         updatePane(id: paneID) { pane in
-            guard let url = pane.forwardHistory.popLast() else { return }
-            pane.backwardHistory.append(pane.currentURL)
-            pane.currentURL = url
+            guard pane.goForward() else { return }
             pane.selectedURLs.removeAll()
         }
         if paneID == state.activePaneID { QuickLookPresenter.shared.reloadSelection([]) }
