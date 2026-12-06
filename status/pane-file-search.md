@@ -179,7 +179,7 @@ EGM の構想レビューで、同一URL上の履歴地点、非表示結果だ�
 - 非表示の上限：測定して **5万行** に決めた（`PaneSearchPageStore.defaultHiddenRowLimit`）。1行あたり 2,437〜3,970 B（パス長60〜200文字、10万・30万件、Debug、各1回）。200文字で約199 MB。「2万件を4ページ」の基準には届かず2ページ分（対策3の判断どおり）。解放で増分の約8〜9割が戻ることも確認した。表と根拠は設計書「非表示の上限の決定」。走査時間の1.11.0との比較は、負荷（ロード38〜197）のため未測定。測定用テストはコミットしていない。
 - 版：ビルドを42に上げた（1.12.0（42））。
 - 全テスト：`swift build --scratch-path .build-debug --build-tests` と `swift test --skip-build --no-parallel` で Swift Testing 345件、XCTest 19件すべて成功（ビルド込み約7分）。
-- 試用版：プロジェクトの `.build` は旧パスのモジュールキャッシュで Release ビルドが失敗するため、`/Users/uniuyuni/Prototype/QuadFinder/trial-1.12.0-42/src` に写して `scripts/build_app.sh` を実行した。成果物は [dist/QuadFinder-1.12.0-42.app](../dist/QuadFinder-1.12.0-42.app)（`codesign --verify --deep --strict` 成功、Info.plist 1.12.0／42）。既存の `dist/QuadFinder-1.12.0.app`（41）は削除が権限設定で止められたため残している。写しのビルド用フォルダ（146 MB）はゴミ箱に移した。
+- 試用版：プロジェクトの `.build` は旧パスのモジュールキャッシュで Release ビルドが失敗するため、`/Users/uniuyuni/Prototype/QuadFinder/trial-1.12.0-42/src` に写して `scripts/build_app.sh` を実行した。成果物は [dist/QuadFinder-1.12.0.app](../dist/QuadFinder-1.12.0.app)（`codesign --verify --deep --strict` 成功、Info.plist 1.12.0／42）。旧41はうにさんの了承でゴミ箱へ移した（2026年12月7日）。写しのビルド用フォルダ（146 MB）はゴミ箱に移した。
 - 画面確認：未実施。うにさんの QuadFinder 1.12.0（41）が起動中で、試用版と同じバンドルIDのため、画面操作が実際のアプリに及ぶおそれがある。検証用フォルダ `/Users/uniuyuni/Prototype/QuadFinder/trial-1.12.0-42/data`（写真・資料の小さなファイル）と別ホーム `.../home` を用意済み。
 
 ## 次にやること
@@ -196,5 +196,5 @@ EGM の構想レビューで、同一URL上の履歴地点、非表示結果だ�
 10. （一部完了）手順6：レビュー、上限値、全テスト、試用版の作成。
 11. うにさんに依頼：`/egm:egm-drift-report` を入力して実行。
 12. 試用版での画面確認：起動中の QuadFinder を終了してもらってから、試用版を別ホーム（`CFFIXED_USER_HOME`）で起動し、検証用フォルダで確認する。確認項目：タブのラベル、フォーカス、⌘[ ⌘] の連続操作、「保存先フォルダに移動」の選択行表示、中断行の高さと文字の太さ。うにさんが自分で確認する方法でもよい。
-13. 確認後：STATUS.md の検索の説明と版を 1.12.0（42）に更新し、古い `dist/QuadFinder-1.12.0.app`（41）の扱いをうにさんに確認する。
+13. 確認後：STATUS.md の検索の説明と版を 1.12.0（42）に更新する。
 - 保留：実機で表の見た目（中断行の高さ、文字の太さ）の目視（うにさんの判断で後回し、2026年12月7日）。分解形の日本語名が多い場合の使用量は必要なら測る。
