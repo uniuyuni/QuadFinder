@@ -21,6 +21,10 @@ enum L10n {
            let bundle = Bundle(url: url) {
             return bundle
         }
+        // Never fall through to Bundle.module from an app: its accessor then looks in the
+        // build machine's .build folder and stops the app with fatalError when that is gone.
+        // Without the bundle the app still runs, showing the Japanese source strings.
+        if Bundle.main.bundleURL.pathExtension == "app" { return Bundle.main }
         return Bundle.module
     }()
 
