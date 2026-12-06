@@ -122,6 +122,21 @@ struct DiskUsageScope: Identifiable, Sendable {
         Self.contains(root, url)
     }
 
+    /// The real location of `url` when it lies inside this scope after following links.
+    /// realpath(3) keeps firmlinked spellings such as /System/Volumes/Data/Users, which
+    /// Foundation's resolvingSymlinksInPath rewrites to /Users (outside the Data scope).
+    func realLocation(of url: URL) -> URL? {
+        func real(_ url: URL) -> URL? {
+            url.withUnsafeFileSystemRepresentation { path in
+                guard let path, let resolved = realpath(path, nil) else { return nil }
+                defer { free(resolved) }
+                return URL(fileURLWithFileSystemRepresentation: resolved, isDirectory: true, relativeTo: nil)
+            }
+        }
+        guard let root = real(root), let location = real(url), Self.contains(root, location) else { return nil }
+        return location
+    }
+
     static func contains(_ directory: URL, _ url: URL) -> Bool {
         let parent = directory.standardizedFileURL.path
         let child = url.standardizedFileURL.path
@@ -312,10 +327,13 @@ enum DiskUsageInventory {
 
     static func scan(scope: DiskUsageScope, directory: URL? = nil, reportInterval: Duration = .milliseconds(250),
                      inspecting: ((URL) -> Void)? = nil,
+                     prioritized: ((_ accepts: (URL) -> Bool) -> URL?)? = nil,
                      measuredDirectories: (([URL: DiskUsageObject]) -> Void)? = nil,
                      progress: (([URL: Progress]) -> Void)? = nil) throws -> Totals {
         try scope.verify()
         var results: [URL: ScanTotal] = [:]
+        // Folders measured ahead of their turn; the traversal reuses their totals when it gets there.
+        var prescanned: Set<URL> = []
         var deferred: [[ScanFolder]] = Array(repeating: [], count: 8)
         var active: [(url: URL, total: ScanTotal)] = []
         var changes: [URL: Progress] = [:]
@@ -370,6 +388,7 @@ enum DiskUsageInventory {
                     }
                     guard info.device == scope.device else { continue }
                     if info.isDirectory {
+                        try scanPrioritized()
                         let depth = folder.depth + 1
                         let priority = scanPriority(url.lastPathComponent, depth: depth, inheriting: folder.priority,
                                                     hidden: info.info.st_flags & UInt32(UF_HIDDEN) != 0)
@@ -378,7 +397,8 @@ enum DiskUsageInventory {
                             deferred[priority].append(child)
                             active[frame].total.deferred += 1
                         } else {
-                            let subtotal = try visit(child, identity: info.object)
+                            let subtotal = prescanned.remove(url) != nil
+                                ? results[url] : try visit(child, identity: info.object)
                             inspecting?(folder.url)
                             if let subtotal {
                                 active[frame].total.size += subtotal.size
@@ -401,15 +421,44 @@ enum DiskUsageInventory {
             }
         }
 
+        func relativeComponents(_ url: URL) -> ArraySlice<String> {
+            url.standardizedFileURL.pathComponents.dropFirst(scope.root.standardizedFileURL.pathComponents.count)
+        }
+        func folder(_ url: URL, parent: URL?) -> ScanFolder {
+            let relative = relativeComponents(url)
+            let priority = relative.enumerated().reduce(0) { priority, component in
+                scanPriority(component.element, depth: component.offset + 1, inheriting: priority, hidden: false)
+            }
+            return ScanFolder(url: url, parent: parent, depth: relative.count, priority: priority)
+        }
+
+        /// Measures a folder the user selected before the traversal reaches it. Only a full scan
+        /// does this, and never for a folder already measured or one the traversal is inside.
+        func scanPrioritized() throws {
+            guard directory == nil, let prioritized, let requested = prioritized({ url in
+                url.path != scope.root.path && scope.contains(url)
+            }) else { return }
+            // Spell the folder and its parent the way the traversal does, so its total is found again.
+            var parent = scope.root
+            let components = relativeComponents(requested)
+            for component in components.dropLast() { parent = parent.appendingPathComponent(component, isDirectory: true) }
+            guard let name = components.last else { return }
+            let url = parent.appendingPathComponent(name, isDirectory: true)
+            guard results[url] == nil, !scope.isManagedLocation(url),
+                  !active.contains(where: { DiskUsageScope.contains(url, $0.url) }),
+                  let info = try? DiskUsageMetadata.read(url), info.isDirectory, info.device == scope.device else { return }
+            // The active stack nests the traversal's folders; measure this one on a stack of its own.
+            let traversal = active
+            active = []
+            defer { active = traversal }
+            if try visit(folder(url, parent: parent), identity: info.object) != nil { prescanned.insert(url) }
+            report(force: true)
+        }
+
         let root = directory ?? scope.root
         guard scope.contains(root) else { throw DiskUsageError.changed }
-        let relative = root.standardizedFileURL.pathComponents.dropFirst(scope.root.standardizedFileURL.pathComponents.count)
-        let priority = relative.enumerated().reduce(0) { priority, component in
-            scanPriority(component.element, depth: component.offset + 1, inheriting: priority, hidden: false)
-        }
         let rootIdentity = root.path == scope.root.path ? scope.rootObject : (try? DiskUsageMetadata.read(root).object)
-        _ = try visit(ScanFolder(url: root, parent: nil, depth: relative.count, priority: priority),
-                      identity: rootIdentity)
+        _ = try visit(folder(root, parent: nil), identity: rootIdentity)
         report(force: true)
 
         for priority in deferred.indices {
@@ -417,9 +466,12 @@ enum DiskUsageInventory {
             deferred[priority].removeAll()
             for folder in folders {
                 try Task.checkCancellation()
+                try scanPrioritized()
                 inspecting?(folder.url)
                 let additional: ScanTotal
-                if let info = try? DiskUsageMetadata.read(folder.url), info.isDirectory, info.device == scope.device {
+                if prescanned.remove(folder.url) != nil, let measured = results[folder.url] {
+                    additional = measured
+                } else if let info = try? DiskUsageMetadata.read(folder.url), info.isDirectory, info.device == scope.device {
                     additional = try visit(folder, identity: info.object) ?? ScanTotal()
                 } else {
                     additional = ScanTotal(parent: folder.parent, size: DiskUsageSize(errors: 1))

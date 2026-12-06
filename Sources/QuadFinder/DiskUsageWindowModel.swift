@@ -42,6 +42,10 @@ final class DiskUsageWindowModel: ObservableObject {
     private var scanDate: Date?
     private let previewCache: DiskUsagePreviewCache
     private var listingTasks: [URL: Task<Void, Never>] = [:]
+    /// Folders changed by a move while a scan kept running; their totals are refreshed when it ends.
+    private var pendingChanges: [URL] = []
+    /// The folder the user selected while the scan runs; the scan measures it next.
+    private var priorityRequest = OSAllocatedUnfairLock<URL?>(initialState: nil)
     private let recordTrash: @MainActor (HistoryStep) -> Void
 
     init(target: DiskUsageTarget, previewCache: DiskUsagePreviewCache = .shared, recordTrash: @escaping @MainActor (HistoryStep) -> Void) {
@@ -140,7 +144,10 @@ final class DiskUsageWindowModel: ObservableObject {
             incompleteSizes = []
         }
         progressSteps = [:]
+        pendingChanges = []
         isScanning = true
+        let priority = OSAllocatedUnfairLock<URL?>(initialState: nil)
+        priorityRequest = priority
         let token = generation
         let target = target
         let keys = Set(target.scopes.compactMap(DiskUsagePreviewKey.init))
@@ -183,6 +190,11 @@ final class DiskUsageWindowModel: ObservableObject {
                         inspecting(scope.root)
                         var step = 0
                         values = try DiskUsageInventory.scan(scope: scope, inspecting: inspecting,
+                                                             prioritized: { accepts in
+                            guard let url = priority.withLock({ $0 }), accepts(url) else { return nil }
+                            priority.withLock { if $0 == url { $0 = nil } }
+                            return url
+                        },
                                                              measuredDirectories: { identities = $0 },
                                                              progress: { [weak self] changes in
                             step += 1
@@ -208,6 +220,9 @@ final class DiskUsageWindowModel: ObservableObject {
     func select(_ entry: DiskUsageEntry, column: Int) {
         guard isOnline, !isBusy else { return }
         selected = entry
+        if isScanning, entry.opens, !entry.isScope, totals[entry.url] == nil {
+            priorityRequest.withLock { $0 = entry.url }
+        }
         let count = max(0, column + (hasScopePicker ? 0 : 1))
         expanded = Array(expanded.prefix(count))
         if entry.opens {
@@ -267,8 +282,10 @@ final class DiskUsageWindowModel: ObservableObject {
         guard isOnline, !isBusy, let entry = selected, entry.canMove else { return }
         let service = DiskUsageHolding(scope: entry.scope)
         let size = isIncomplete(entry) ? nil : size(of: entry)
-        cancelReads()
-        isScanning = false
+        holdingTask?.cancel()
+        // The scan keeps running; listings started before the move would show the old contents.
+        listingTasks.values.forEach { $0.cancel() }
+        listingTasks.removeAll()
         isBusy = true
         operationError = nil
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -299,8 +316,10 @@ final class DiskUsageWindowModel: ObservableObject {
             return
         }
         let requested = items ?? held.filter { $0.status == .held }
-        cancelReads()
-        isScanning = false
+        holdingTask?.cancel()
+        // The scan keeps running; listings started before the move would show the old contents.
+        listingTasks.values.forEach { $0.cancel() }
+        listingTasks.removeAll()
         isBusy = true
         operationError = nil
         let service = DiskUsageHolding(scope: scope)
@@ -392,6 +411,11 @@ final class DiskUsageWindowModel: ObservableObject {
         guard token == generation else { return }
         isScanning = false
         clearScanStatus()
+        // With moves pending these totals are stale; the scan that corrects them saves instead.
+        guard pendingChanges.isEmpty else {
+            if !isBusy { afterMutation([]) }
+            return
+        }
         savePreviews()
     }
 
@@ -407,6 +431,7 @@ final class DiskUsageWindowModel: ObservableObject {
         listingTasks[folder.url] = Task.detached(priority: .userInitiated) { [weak self] in
             do {
                 let entries = try DiskUsageInventory.entries(in: folder.url, scope: folder.scope)
+                try Task.checkCancellation()
                 await self?.didLoad(folder.url, entries: entries, error: nil, token: token)
             } catch is CancellationError {
                 return
@@ -442,7 +467,7 @@ final class DiskUsageWindowModel: ObservableObject {
         let changed = [entry.url.deletingLastPathComponent()]
         announceChanges(changed)
         isBusy = false
-        start(after: changed)
+        afterMutation(changed)
     }
 
     private func didResolve(_ result: DiskUsageHoldBatch, remaining: [DiskUsageHeldItem]) {
@@ -451,13 +476,32 @@ final class DiskUsageWindowModel: ObservableObject {
         for directory in result.changed { listings.removeValue(forKey: directory) }
         announceChanges(result.changed)
         isBusy = false
-        start(after: result.changed)
+        afterMutation(result.changed)
     }
 
     private func didFailMutation(_ message: String) {
         operationError = message
         isBusy = false
-        start()
+        if isScanning { afterMutation([]) } else { start() }
+    }
+
+    /// A running scan is not restarted by a move: the moved item simply goes missing for it,
+    /// and the changed folders are measured again once it ends.
+    private func afterMutation(_ changed: [URL]) {
+        pendingChanges += changed
+        guard isScanning else {
+            let changes = pendingChanges
+            pendingChanges = []
+            start(after: changes)
+            return
+        }
+        let token = generation
+        let target = target
+        holdingTask = Task.detached(priority: .utility) { [weak self] in
+            await self?.reloadHolding(for: target, token: token)
+        }
+        for scope in target.scopes { load(.scope(scope, size: nil)) }
+        for folder in expanded { load(folder) }
     }
 
     private func announceChanges(_ directories: [URL]) {

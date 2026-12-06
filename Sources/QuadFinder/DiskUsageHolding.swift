@@ -54,8 +54,10 @@ struct DiskUsageHolding: Sendable {
         guard let base = scope.holdingDirectory,
               try DiskUsageMetadata.existing(base) != nil else { return [] }
         try validateDirectory(base)
-        return try fileManager.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
-            .filter { UUID(uuidString: $0.lastPathComponent) != nil }
+        // Foundation can respell a listed child's parent (/System/Volumes/Data/Users → /Users); keep the base's spelling.
+        return try fileManager.contentsOfDirectory(atPath: base.path)
+            .filter { UUID(uuidString: $0) != nil }
+            .map { base.appendingPathComponent($0, isDirectory: true) }
             .compactMap { directory in
                 do { return try reconcile(directory) }
                 catch {
@@ -174,8 +176,7 @@ struct DiskUsageHolding: Sendable {
         guard entry.canMove, scope.moveAllowed(at: entry.url), let expected = entry.metadata?.object else {
             throw DiskUsageError.protectedItem
         }
-        let realParent = entry.url.deletingLastPathComponent().resolvingSymlinksInPath()
-        guard DiskUsageScope.contains(scope.root.resolvingSymlinksInPath(), realParent),
+        guard let realParent = scope.realLocation(of: entry.url.deletingLastPathComponent()),
               scope.acceptsDirectory(realParent, info: try DiskUsageMetadata.read(realParent)) else {
             throw DiskUsageError.changed
         }
@@ -191,12 +192,11 @@ struct DiskUsageHolding: Sendable {
     }
 
     private func createBase(_ base: URL) throws {
-        let root = scope.root.resolvingSymlinksInPath()
         var ancestor = base.deletingLastPathComponent()
         while try DiskUsageMetadata.existing(ancestor) == nil {
             ancestor = ancestor.deletingLastPathComponent()
         }
-        guard DiskUsageScope.contains(root, ancestor.resolvingSymlinksInPath()),
+        guard scope.realLocation(of: ancestor) != nil,
               scope.acceptsDirectory(ancestor, info: try DiskUsageMetadata.read(ancestor)) else {
             throw DiskUsageError.holdingUnavailable
         }
@@ -209,7 +209,7 @@ struct DiskUsageHolding: Sendable {
         try scope.verify()
         let info = try DiskUsageMetadata.read(directory)
         guard scope.acceptsDirectory(directory, info: info), info.info.st_uid == getuid(),
-              DiskUsageScope.contains(scope.root.resolvingSymlinksInPath(), directory.resolvingSymlinksInPath()) else {
+              scope.realLocation(of: directory) != nil else {
             throw DiskUsageError.holdingUnavailable
         }
     }
@@ -274,8 +274,7 @@ struct DiskUsageHolding: Sendable {
     private func move(_ source: URL, to target: URL, item: DiskUsageObject,
                       sourceParent: DiskUsageObject? = nil, targetParent: DiskUsageObject? = nil) throws {
         func openDirectory(_ url: URL, expected: DiskUsageObject?) throws -> Int32 {
-            let real = url.resolvingSymlinksInPath()
-            guard DiskUsageScope.contains(scope.root.resolvingSymlinksInPath(), real),
+            guard let real = scope.realLocation(of: url),
                   DiskUsageScope.mountRoot(for: real) == scope.mountPath else { throw DiskUsageError.changed }
             let descriptor = url.withUnsafeFileSystemRepresentation { path in
                 path.map { open($0, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) } ?? -1

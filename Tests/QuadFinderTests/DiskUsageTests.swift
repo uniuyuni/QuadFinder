@@ -288,6 +288,100 @@ final class DiskUsageTests: XCTestCase {
         }
     }
 
+    func testSelectedFolderIsMeasuredFirstWithTheSameTotals() throws {
+        try withVolume { scope, _ in
+            for name in ["a", "b", "c", ".hidden"] {
+                for inner in ["x", "y"] {
+                    let folder = scope.root.appendingPathComponent("\(name)/\(inner)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try Data(repeating: 1, count: 4096).write(to: folder.appendingPathComponent("file"))
+                    try FileManager.default.createDirectory(at: folder.appendingPathComponent(".deferred"),
+                                                            withIntermediateDirectories: false)
+                    try Data(repeating: 2, count: 8192).write(to: folder.appendingPathComponent(".deferred/file"))
+                }
+            }
+            let plain = try DiskUsageInventory.scan(scope: scope)
+            // A path spelled differently from the traversal's must still be found again.
+            for requested in ["c/y", ".hidden/x", "c/y/.deferred", "a"] {
+                var pending: URL? = URL(fileURLWithPath: scope.root.path + "/" + requested)
+                var visited: [String] = []
+                let totals = try DiskUsageInventory.scan(scope: scope, inspecting: { visited.append($0.path) },
+                                                         prioritized: { accepts in
+                    defer { pending = nil }
+                    return pending.flatMap { accepts($0) ? $0 : nil }
+                })
+                XCTAssertEqual(totals, plain, requested)
+                let target = scope.root.appendingPathComponent(requested).path
+                XCTAssertLessThanOrEqual(visited.firstIndex(of: target) ?? .max, 3, "\(requested): \(visited.prefix(6))")
+            }
+        }
+    }
+
+    @MainActor
+    func testMoveDuringScanKeepsScanningAndCorrectsTotals() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true).resolvingSymlinksInPath()
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        do {
+            for i in 0..<40 {
+                for j in 0..<40 {
+                    let folder = root.appendingPathComponent("big/\(i)/\(j)", isDirectory: true)
+                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    try Data(repeating: 1, count: 4096).write(to: folder.appendingPathComponent("file"))
+                }
+            }
+            try Data(repeating: 3, count: 65_536).write(to: root.appendingPathComponent("move-me"))
+            let device = SidebarLocation(section: .devices, name: "Fixture", url: root, systemImage: "externaldrive")
+            let target = try DiskUsageTarget(device: device)
+            let model = DiskUsageWindowModel(target: target) { _ in }
+            model.start()
+            var entry: DiskUsageEntry?
+            for _ in 0..<300 where entry == nil {
+                entry = model.columns.last?.entries.first { $0.name == "move-me" }
+                if entry == nil { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            model.select(try XCTUnwrap(entry), column: 0)
+            XCTAssertTrue(model.isScanning)
+            model.moveSelection(toHolding: true)
+            for _ in 0..<500 where model.isBusy { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertNil(model.operationError)
+            XCTAssertTrue(model.isScanning, "a move must not restart the scan")
+            for _ in 0..<6000 where model.isScanning || model.holdCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(model.isScanning)
+            XCTAssertEqual(model.holdCount, 1)
+            let scope = try XCTUnwrap(target.scopes.first)
+            let fresh = try DiskUsageInventory.scan(scope: scope)
+            XCTAssertEqual(model.size(of: .scope(scope, size: nil)), fresh[scope.root])
+        }
+    }
+
+    /// Foundation's resolvingSymlinksInPath turns /System/Volumes/Data/... into /var/... or /Users/...,
+    /// which made every move on the startup disk fail with "changed".
+    func testHoldAndRestoreInsideStartupDataScope() throws {
+        let device = SidebarLocation(section: .devices, name: "Startup", url: URL(fileURLWithPath: "/"),
+                                     systemImage: "internaldrive")
+        let target = try DiskUsageTarget(device: device)
+        guard target.scopes.count == 2, let startup = target.scopes.last else { throw XCTSkip("No startup Data mount") }
+        let temporary = "/private" + FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path
+        let directory = startup.root.appendingPathComponent(String(temporary.dropFirst()), isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // Keep the user's real holding folder out of the test.
+        let data = try DiskUsageScope(root: startup.root, name: startup.name,
+                                      holdingDirectory: directory.appendingPathComponent(".holding", isDirectory: true))
+        let original = directory.appendingPathComponent("held.bin")
+        try Data([5]).write(to: original)
+        let service = DiskUsageHolding(scope: data)
+        try service.hold(entry("held.bin", in: directory, scope: data), size: nil)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+        let held = try service.items()
+        XCTAssertEqual(held.map(\.status), [DiskUsageHeldItem.Status.held], "\(held)")
+        XCTAssertTrue(service.resolve(held, action: .restore).failures.isEmpty)
+        XCTAssertEqual(try Data(contentsOf: original), Data([5]))
+    }
+
     @MainActor
     func testDiskUsageWindowRestoresLastContentSize() throws {
         _ = NSApplication.shared
