@@ -174,8 +174,8 @@ final class PaneSearchPage: ObservableObject {
 /// beyond a row limit, oldest hidden first.
 @MainActor
 final class PaneSearchPageStore {
-    /// Provisional; see the design's measurement section.
-    static let defaultHiddenRowLimit = 100_000
+    /// About 200 MB at the measured 4 KB per row with 200-character paths (design, "測定").
+    static let defaultHiddenRowLimit = 50_000
 
     let hiddenRowLimit: Int
     private var pages: [PaneSearchPageID: PaneSearchPage] = [:]
