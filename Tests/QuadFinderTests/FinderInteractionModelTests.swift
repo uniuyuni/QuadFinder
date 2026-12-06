@@ -109,7 +109,7 @@ struct FinderInteractionModelTests {
         #expect(model.items.map(\.url) == [root])
     }
 
-    @Test func symbolicLinkInNonSandboxIgnoresInvalidSourceAndTargetBookmarks() throws {
+    @Test func aliasInNonSandboxIgnoresInvalidSourceAndTargetBookmarks() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let sourceDirectory = root.appendingPathComponent("source", isDirectory: true)
@@ -118,13 +118,13 @@ struct FinderInteractionModelTests {
         try FileManager.default.createDirectory(at: targetDirectory, withIntermediateDirectories: false)
         let source = sourceDirectory.appendingPathComponent("item")
         try Data("x".utf8).write(to: source)
-        let created = try SymbolicLinkService().createLinks(.init(
+        let created = try AliasService().createAliases(.init(
             sourceURLs: [source], targetDirectoryURL: targetDirectory,
             sourceAccessBookmark: Data("wrong-source".utf8),
             targetAccessBookmark: Data("wrong-target".utf8)
         ))
         #expect(created.count == 1)
-        #expect((try? created[0].resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true)
+        #expect((try? created[0].resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == true)
     }
 
     @Test func createFolderChoosesUnusedNameWithoutOverwrite() throws {

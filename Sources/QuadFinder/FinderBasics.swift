@@ -733,16 +733,18 @@ enum DropModifierResolver {
     }
 }
 
-struct SymbolicLinkRequest: Sendable {
+struct AliasRequest: Sendable {
     let sourceURLs: [URL]
     let targetDirectoryURL: URL
     let sourceAccessBookmark: Data?
     let targetAccessBookmark: Data?
 }
 
-struct SymbolicLinkService: Sendable {
+/// Finder aliases, as Command+Option drags make them in Finder: a bookmark file that
+/// still finds the original after it moves. Never replaces an existing item.
+struct AliasService: Sendable {
     @discardableResult
-    func createLinks(_ request: SymbolicLinkRequest) throws -> [URL] {
+    func createAliases(_ request: AliasRequest) throws -> [URL] {
         let sources = request.sourceURLs.map(\.standardizedFileURL)
         guard !sources.isEmpty else { throw FileSystemError.noSources }
         let target = request.targetDirectoryURL.standardizedFileURL
@@ -755,30 +757,22 @@ struct SymbolicLinkService: Sendable {
         var plan: [(URL, URL)] = []
         for source in sources {
             guard FileManager.default.fileExists(atPath: source.path) else { throw FileSystemError.sourceUnavailable(source) }
-            var sourceIsDirectory: ObjCBool = false
-            _ = FileManager.default.fileExists(atPath: source.path, isDirectory: &sourceIsDirectory)
-            let canonicalSource = source.resolvingSymlinksInPath().standardizedFileURL
-            let canonicalTarget = target.resolvingSymlinksInPath().standardizedFileURL
-            if sourceIsDirectory.boolValue,
-               canonicalTarget.path.hasPrefix(canonicalSource.path.hasSuffix("/") ? canonicalSource.path : canonicalSource.path + "/") {
-                throw FileSystemError.sourceInsideDestination(source)
-            }
-            let destination = target.appendingPathComponent(source.lastPathComponent).standardizedFileURL
-            guard destination != source.standardizedFileURL,
-                  !FileManager.default.fileExists(atPath: destination.path),
-                  !plan.contains(where: { $0.1 == destination }) else {
-                throw FinderActionError.destinationConflict(destination)
-            }
-            plan.append((source.standardizedFileURL, destination))
+            // The original's name, then "name のエイリアス", "name のエイリアス 2", ...
+            let alias = L10n.format("%@ のエイリアス", source.lastPathComponent)
+            let names = [source.lastPathComponent, alias] + (2...999).map { "\(alias) \($0)" }
+            guard let destination = names.lazy.map({ target.appendingPathComponent($0).standardizedFileURL }).first(where: { url in
+                (try? FileManager.default.attributesOfItem(atPath: url.path)) == nil && !plan.contains { $0.1 == url }
+            }) else { throw FinderActionError.destinationConflict(target) }
+            plan.append((source, destination))
         }
         var completed: [URL] = []
         var steps: [HistoryStep] = []
         for (source, destination) in plan {
             do {
-                try FileManager.default.createSymbolicLink(at: destination, withDestinationURL: source)
+                try Self.write(destination, pointingTo: source)
                 completed.append(destination)
                 if let fp = HistoryFingerprint.capture(destination) {
-                    steps.append(.symbolicLink(source: source, target: destination, targetFingerprint: fp))
+                    steps.append(.alias(source: source, target: destination, targetFingerprint: fp))
                 }
             } catch {
                 throw PartialOperationFailure(outcome: .init(completedBytes: 0, completedItems: completed.count,
@@ -786,5 +780,11 @@ struct SymbolicLinkService: Sendable {
             }
         }
         return completed
+    }
+
+    static func write(_ destination: URL, pointingTo source: URL) throws {
+        let bookmark = try source.bookmarkData(options: .suitableForBookmarkFile,
+                                               includingResourceValuesForKeys: nil, relativeTo: nil)
+        try URL.writeBookmarkData(bookmark, to: destination)
     }
 }

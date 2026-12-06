@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum HistoryOperationKind: String, Codable, Sendable {
-    case copy, move, rename, newFolder, newFile, duplicate, trash, symbolicLink, sync, transfer, textEdit
+    case copy, move, rename, newFolder, newFile, duplicate, trash, symbolicLink, alias, sync, transfer, textEdit
 }
 
 struct HistoryReplayPlan: Sendable {
@@ -53,6 +53,7 @@ enum HistoryStep: Codable, Equatable, Sendable {
     case removedEmptyDirectory(URL, permissions: Int)
     case duplicated(source: URL, target: URL, sourceFingerprint: HistoryFingerprint, targetFingerprint: HistoryFingerprint)
     case symbolicLink(source: URL, target: URL, targetFingerprint: HistoryFingerprint)
+    case alias(source: URL, target: URL, targetFingerprint: HistoryFingerprint)
     case moved(from: URL, to: URL)
     case trashed(original: URL, trashURL: URL?)
     case replaced(source: URL, target: URL, oldTrashURL: URL?, sourceFingerprint: HistoryFingerprint, newFingerprint: HistoryFingerprint, movesSource: Bool)
@@ -193,7 +194,8 @@ final class OperationHistoryStore: ObservableObject {
             guard FileManager.default.fileExists(atPath: u.path) else { throw HistoryError.stale(u) }
         case .removedEmptyDirectory(let url, _):
             guard !FileManager.default.fileExists(atPath: url.path) else { throw HistoryError.conflict(url) }
-        case .copied(_, let t, _, let fp), .duplicated(_, let t, _, let fp), .symbolicLink(_, let t, let fp):
+        case .copied(_, let t, _, let fp), .duplicated(_, let t, _, let fp), .symbolicLink(_, let t, let fp),
+             .alias(_, let t, let fp):
             guard HistoryFingerprint.capture(t) == fp else { throw HistoryError.stale(t) }
         case .moved(let from, let to):
             guard FileManager.default.fileExists(atPath: to.path), !FileManager.default.fileExists(atPath: from.path) else { throw HistoryError.conflict(from) }
@@ -218,7 +220,7 @@ final class OperationHistoryStore: ObservableObject {
             }
         case .copied(let s, let t, let fp, _), .duplicated(let s, let t, let fp, _):
             guard HistoryFingerprint.capture(s) == fp, !FileManager.default.fileExists(atPath: t.path) else { throw HistoryError.conflict(t) }
-        case .symbolicLink(let s, let t, _):
+        case .symbolicLink(let s, let t, _), .alias(let s, let t, _):
             guard FileManager.default.fileExists(atPath: s.path), !FileManager.default.fileExists(atPath: t.path) else { throw HistoryError.conflict(t) }
         case .moved(let from, let to):
             guard FileManager.default.fileExists(atPath: from.path), !FileManager.default.fileExists(atPath: to.path) else { throw HistoryError.conflict(to) }
@@ -238,7 +240,8 @@ final class OperationHistoryStore: ObservableObject {
             var result: NSURL?; try FileManager.default.trashItem(at: url, resultingItemURL: &result)
         case .copied(_, let target, _, let targetFingerprint),
              .duplicated(_, let target, _, let targetFingerprint),
-             .symbolicLink(_, let target, let targetFingerprint):
+             .symbolicLink(_, let target, let targetFingerprint),
+             .alias(_, let target, let targetFingerprint):
             guard HistoryFingerprint.capture(target) == targetFingerprint else { throw HistoryError.stale(target) }
             var result: NSURL?; try FileManager.default.trashItem(at: target, resultingItemURL: &result)
         case .createdDirectory(let target):
@@ -296,6 +299,11 @@ final class OperationHistoryStore: ObservableObject {
             try FileManager.default.createSymbolicLink(at: target, withDestinationURL: source)
             guard let targetFP = HistoryFingerprint.capture(target) else { throw HistoryError.stale(target) }
             return .symbolicLink(source: source, target: target, targetFingerprint: targetFP)
+        case .alias(let source, let target, _):
+            guard FileManager.default.fileExists(atPath: source.path), !FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.conflict(target) }
+            try AliasService.write(target, pointingTo: source)
+            guard let targetFP = HistoryFingerprint.capture(target) else { throw HistoryError.stale(target) }
+            return .alias(source: source, target: target, targetFingerprint: targetFP)
         case .trashed(let original, _):
             guard FileManager.default.fileExists(atPath: original.path) else { throw HistoryError.stale(original) }
             var result: NSURL?; try FileManager.default.trashItem(at: original, resultingItemURL: &result)

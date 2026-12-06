@@ -619,39 +619,39 @@ final class WorkspaceStore: ObservableObject {
             ))
         }()
         if intent == .link {
-            let request = SymbolicLinkRequest(
+            let request = AliasRequest(
                 sourceURLs: urls.map(\.standardizedFileURL),
                 targetDirectoryURL: targetDirectoryURL.standardizedFileURL,
                 sourceAccessBookmark: sourcePaneID.flatMap { pane(id: $0)?.accessBookmark },
                 targetAccessBookmark: targetAccessBookmark
             )
             do {
-                let targets = try SymbolicLinkService().createLinks(request)
+                let targets = try AliasService().createAliases(request)
                 let steps = zip(request.sourceURLs, targets).compactMap { source, target -> HistoryStep? in
                     guard let fp = HistoryFingerprint.capture(target) else { return nil }
-                    return .symbolicLink(source: source, target: target, targetFingerprint: fp)
+                    return .alias(source: source, target: target, targetFingerprint: fp)
                 }
-                operationHistory.record(.init(kind: .symbolicLink, summary: L10n.format("%lld個のシンボリックリンクを作成", Int64(steps.count)), steps: steps, itemCount: steps.count,
+                operationHistory.record(.init(kind: .alias, summary: L10n.format("%lld個のエイリアスを作成", Int64(steps.count)), steps: steps, itemCount: steps.count,
                                               sourceBookmark: request.sourceAccessBookmark, targetBookmark: request.targetAccessBookmark))
                 NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: targetDirectoryURL)
             } catch let partial as PartialOperationFailure {
                 if partial.outcome.completedItems == 0, isPermissionFailure(partial.underlying) {
-                    retrySymbolicLinkAfterAuthorization(request, sourcePaneID: sourcePaneID, targetPaneID: targetPaneID)
+                    retryAliasAfterAuthorization(request, sourcePaneID: sourcePaneID, targetPaneID: targetPaneID)
                     DragModifierTracker.shared.reset()
                     return
                 }
                 if !partial.outcome.historySteps.isEmpty {
-                    operationHistory.record(.init(kind: .symbolicLink,
-                        summary: L10n.format("%lld個のシンボリックリンクを作成（一部完了）", Int64(partial.outcome.historySteps.count)),
+                    operationHistory.record(.init(kind: .alias,
+                        summary: L10n.format("%lld個のエイリアスを作成（一部完了）", Int64(partial.outcome.historySteps.count)),
                         steps: partial.outcome.historySteps, itemCount: partial.outcome.completedItems,
                         sourceBookmark: request.sourceAccessBookmark, targetBookmark: request.targetAccessBookmark))
                 }
-                report(L10n.tr("シンボリックリンクを作成できません"), error: partial.underlying)
+                report(L10n.tr("エイリアスを作成できません"), error: partial.underlying)
             } catch {
                 if isPermissionFailure(error) {
-                    retrySymbolicLinkAfterAuthorization(request, sourcePaneID: sourcePaneID, targetPaneID: targetPaneID)
+                    retryAliasAfterAuthorization(request, sourcePaneID: sourcePaneID, targetPaneID: targetPaneID)
                 } else {
-                    report(L10n.tr("シンボリックリンクを作成できません"), error: error)
+                    report(L10n.tr("エイリアスを作成できません"), error: error)
                 }
             }
             DragModifierTracker.shared.reset()
@@ -675,13 +675,13 @@ final class WorkspaceStore: ObservableObject {
     /// A permission failure may require two independent grants. Each panel is
     /// shown at most once and the operation is retried exactly once, preventing
     /// a denied source/target pair from entering an infinite prompt loop.
-    private func retrySymbolicLinkAfterAuthorization(
-        _ request: SymbolicLinkRequest, sourcePaneID: UUID?, targetPaneID: UUID
+    private func retryAliasAfterAuthorization(
+        _ request: AliasRequest, sourcePaneID: UUID?, targetPaneID: UUID
     ) {
         let sourceRequirements = request.sourceURLs.map { $0.deletingLastPathComponent() }
         guard let sourceGrant = requestFolderGrant(
             covering: sourceRequirements, initialURL: sourceRequirements.first,
-            message: L10n.tr("シンボリックリンク元を含むフォルダを選択してください。")
+            message: L10n.tr("エイリアスの元の項目を含むフォルダを選択してください。")
         ) else { return }
 
         let access = SecurityScopeAccess()
@@ -691,25 +691,25 @@ final class WorkspaceStore: ObservableObject {
         } else {
             guard let grant = requestFolderGrant(
                 covering: [request.targetDirectoryURL], initialURL: request.targetDirectoryURL,
-                message: L10n.tr("シンボリックリンクの作成先フォルダを選択してください。")
+                message: L10n.tr("エイリアスの作成先フォルダを選択してください。")
             ) else { return }
             targetGrant = grant
         }
 
         if let sourcePaneID { updatePane(id: sourcePaneID) { $0.accessBookmark = sourceGrant.bookmark } }
         updatePane(id: targetPaneID) { $0.accessBookmark = targetGrant.bookmark }
-        let retried = SymbolicLinkRequest(
+        let retried = AliasRequest(
             sourceURLs: request.sourceURLs, targetDirectoryURL: request.targetDirectoryURL,
             sourceAccessBookmark: sourceGrant.bookmark, targetAccessBookmark: targetGrant.bookmark
         )
         do {
-            let targets = try SymbolicLinkService().createLinks(retried)
+            let targets = try AliasService().createAliases(retried)
             let steps = zip(retried.sourceURLs, targets).compactMap { source, target -> HistoryStep? in
                 guard let fingerprint = HistoryFingerprint.capture(target) else { return nil }
-                return .symbolicLink(source: source, target: target, targetFingerprint: fingerprint)
+                return .alias(source: source, target: target, targetFingerprint: fingerprint)
             }
             operationHistory.record(.init(
-                kind: .symbolicLink, summary: L10n.format("%lld個のシンボリックリンクを作成", Int64(steps.count)), steps: steps,
+                kind: .alias, summary: L10n.format("%lld個のエイリアスを作成", Int64(steps.count)), steps: steps,
                 itemCount: steps.count, sourceBookmark: retried.sourceAccessBookmark,
                 targetBookmark: retried.targetAccessBookmark
             ))
@@ -717,7 +717,7 @@ final class WorkspaceStore: ObservableObject {
         } catch {
             // This is the one permitted retry. Surface the real Cocoa/POSIX
             // failure without requesting authorization again.
-            report(L10n.tr("シンボリックリンクを作成できません"), error: error)
+            report(L10n.tr("エイリアスを作成できません"), error: error)
         }
     }
 

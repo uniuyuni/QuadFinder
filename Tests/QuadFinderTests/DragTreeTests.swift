@@ -17,44 +17,31 @@ struct DragTreeTests {
         #expect(DropIntent.resolve(modifiers: [.option], isTrashTarget: false) == .transfer)
     }
 
-    @Test func symbolicLinkPreflightIsAtomicAndDestinationIsAbsolute() throws {
+    @Test func aliasFollowsTheOriginalAndNeverReplacesAnItem() throws {
         let root = try temporaryDirectory(); defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("source")
-        let other = root.appendingPathComponent("other")
         let target = root.appendingPathComponent("target", isDirectory: true)
-        try Data("a".utf8).write(to: source); try Data("b".utf8).write(to: other)
+        try Data("a".utf8).write(to: source)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
-        try SymbolicLinkService().createLinks(SymbolicLinkRequest(sourceURLs: [source], targetDirectoryURL: target, sourceAccessBookmark: nil, targetAccessBookmark: nil))
-        let link = target.appendingPathComponent("source")
-        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == source.standardizedFileURL.path)
-
-        let conflict = target.appendingPathComponent("other")
-        try Data().write(to: conflict)
-        let third = root.appendingPathComponent("third"); try Data().write(to: third)
-        #expect(throws: FinderActionError.self) {
-            try SymbolicLinkService().createLinks(SymbolicLinkRequest(sourceURLs: [third, other], targetDirectoryURL: target, sourceAccessBookmark: nil, targetAccessBookmark: nil))
+        let taken = target.appendingPathComponent("source")
+        try Data("keep".utf8).write(to: taken)
+        let made = try AliasService().createAliases(AliasRequest(sourceURLs: [source, source], targetDirectoryURL: target,
+                                                                 sourceAccessBookmark: nil, targetAccessBookmark: nil))
+        let alias = L10n.format("%@ のエイリアス", "source")
+        #expect(made.map(\.lastPathComponent) == [alias, alias + " 2"])
+        #expect(try Data(contentsOf: taken) == Data("keep".utf8))
+        let moved = root.appendingPathComponent("moved")
+        try FileManager.default.moveItem(at: source, to: moved)
+        for url in made {
+            #expect((try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == false)
+            #expect(try URL(resolvingAliasFileAt: url).standardizedFileURL.path == moved.standardizedFileURL.path)
         }
-        #expect(!FileManager.default.fileExists(atPath: target.appendingPathComponent("third").path))
     }
 
     @Test func modifierResolverUsesLiveEventThenTrackedAndDoesNotInventStickyFlags() {
         #expect(DropModifierResolver.resolve(current: [.command], tracked: [.command, .option]) == [.command])
         #expect(DropModifierResolver.resolve(current: [], tracked: [.command, .option]).contains([.command, .option]))
         #expect(DropModifierResolver.resolve(current: nil, tracked: []).isEmpty)
-    }
-
-    @Test func symbolicLinkRejectsTargetInsideSourceDirectory() throws {
-        let root = try temporaryDirectory(); defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("folder", isDirectory: true)
-        let inside = source.appendingPathComponent("inside", isDirectory: true)
-        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: true)
-        #expect(throws: FileSystemError.self) {
-            try SymbolicLinkService().createLinks(SymbolicLinkRequest(
-                sourceURLs: [source], targetDirectoryURL: inside,
-                sourceAccessBookmark: nil, targetAccessBookmark: nil
-            ))
-        }
-        #expect(!FileManager.default.fileExists(atPath: inside.appendingPathComponent("folder").path))
     }
 
     @Test @MainActor func treeExpandsArbitraryDepthAndSymlinkDoesNotExpand() async throws {

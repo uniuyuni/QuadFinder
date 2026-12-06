@@ -309,8 +309,8 @@
 "%1$lld件を実行します。上書き・削除: %2$lld件\nターゲット: %3$@\n削除対象はゴミ箱へ移動し、完全削除しません。" = "Run %1$lld actions. Replace/delete: %2$lld\nTarget: %3$@\nDeleted items move to the Trash and are not permanently deleted.";
 "%@には保存されていない変更があります。" = "%@ has unsaved changes.";
 "%@を取り出す" = "Eject %@";
-"%lld個のシンボリックリンクを作成" = "Created %lld symbolic links";
-"%lld個のシンボリックリンクを作成（一部完了）" = "Created %lld symbolic links (partially completed)";
+"%lld個のエイリアスを作成" = "Created %lld aliases";
+"%lld個のエイリアスを作成（一部完了）" = "Created %lld aliases (partially completed)";
 "%lld項目をゴミ箱に移動します。完全削除は行いません。" = "Move %lld items to the Trash. They will not be permanently deleted.";
 "%lld項目をゴミ箱へ移動" = "Moved %lld items to the Trash";
 "%lld項目をゴミ箱へ移動（一部完了）" = "Moved %lld items to the Trash (partially completed)";
@@ -331,9 +331,9 @@
 "ゴミ箱に入れますか？" = "Move to Trash?";
 "ゴミ箱へ移動できません" = "Could Not Move to Trash";
 "サイドバーから取り除く" = "Remove from Sidebar";
-"シンボリックリンクの作成先フォルダを選択してください。" = "Choose the destination folder for the symbolic link.";
-"シンボリックリンクを作成できません" = "Could Not Create Symbolic Link";
-"シンボリックリンク元を含むフォルダを選択してください。" = "Choose the folder containing the symbolic-link source.";
+"エイリアスの作成先フォルダを選択してください。" = "Choose the destination folder for the alias.";
+"エイリアスを作成できません" = "Could Not Create Alias";
+"エイリアスの元の項目を含むフォルダを選択してください。" = "Choose the folder containing the original item.";
 "ターゲットTrash" = "Target to Trash";
 "ターゲットにない項目だけを追加します。同名フォルダは中身を再帰的に統合し、既存項目は変更しません。" = "Add only items missing from the target. Merge matching folders recursively without changing existing items.";
 "テキストを保存: %@" = "Saved text: %@";
@@ -549,3 +549,4 @@
 "名称未設定.txt" = "untitled.txt";
 "ファイルを作成" = "Created file";
 "ファイルを作成できません" = "Could Not Create File";
+"%@ のエイリアス" = "%@ alias";
