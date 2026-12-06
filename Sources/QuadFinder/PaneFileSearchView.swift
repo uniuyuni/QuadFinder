@@ -83,7 +83,11 @@ private struct PaneSearchPageContent: View {
             .frame(maxWidth: .infinity)
         } else {
             PaneSearchResultTable(page: page, interruptedFolders: interruptedFolders,
-                                  selection: $page.selection, retry: retry)
+                                  selection: $page.selection, retry: retry) { index in
+                guard !page.isCheckingResult, page.results.indices.contains(index) else { return }
+                page.selection = index
+                actOnSelection(primaryAction(page.results[index]))
+            }
         }
         if let status {
             Text(status).font(.caption)
@@ -114,10 +118,14 @@ private struct PaneSearchPageContent: View {
     private var resultButtons: some View {
         let isFolder = selectedResult?.kind == .folder
         Button(L10n.tr(isFolder ? "このフォルダを開く" : selectedResult?.isArchive == true ? "展開…" : "開く")) {
-            actOnSelection(isFolder ? .openFolder : .open)
+            selectedResult.map { actOnSelection(primaryAction($0)) }
         }
         Button(L10n.tr("保存先フォルダに移動")) { actOnSelection(.showFolder) }
         if page.isCheckingResult { ProgressView().controlSize(.small) }
+    }
+
+    private func primaryAction(_ result: PaneFileSearchResult) -> PaneFileSearchResult.Action {
+        result.kind == .folder ? .openFolder : .open
     }
 
     private func actOnSelection(_ action: PaneFileSearchResult.Action) {

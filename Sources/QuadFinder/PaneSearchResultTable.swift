@@ -11,6 +11,8 @@ struct PaneSearchResultTable: NSViewRepresentable {
     /// Index into `results`.
     @Binding var selection: Int?
     let retry: () -> Void
+    /// Double-click: the same action as the primary button ("開く", "このフォルダを開く" or "展開…").
+    let open: (Int) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -19,6 +21,8 @@ struct PaneSearchResultTable: NSViewRepresentable {
         let table = FocusingTableView()
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
+        table.target = context.coordinator
+        table.doubleAction = #selector(Coordinator.openClickedRow(_:))
         table.allowsMultipleSelection = false
         table.allowsEmptySelection = true
         table.usesAlternatingRowBackgroundColors = true
@@ -159,6 +163,11 @@ struct PaneSearchResultTable: NSViewRepresentable {
         }
 
         @objc private func retry() { parent.retry() }
+
+        @objc func openClickedRow(_ table: NSTableView) {
+            let row = table.clickedRow
+            if order.indices.contains(row) { parent.open(order[row]) }
+        }
 
         func tableViewSelectionDidChange(_ notification: Notification) {
             guard !applyingSelection, let table = notification.object as? NSTableView else { return }

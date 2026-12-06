@@ -8,12 +8,13 @@ struct PaneSearchResultTableTests {
     private final class Box {
         var selection: Int?
         var retries = 0
+        var opened: [Int] = []
     }
 
     private func view(_ model: PaneSearchPage, interrupted: Int?, box: Box) -> PaneSearchResultTable {
         PaneSearchResultTable(page: model, interruptedFolders: interrupted,
                               selection: Binding(get: { box.selection }, set: { box.selection = $0 }),
-                              retry: { box.retries += 1 })
+                              retry: { box.retries += 1 }, open: { box.opened.append($0) })
     }
 
     private func findTable(in view: NSView) -> NSTableView? {
@@ -47,6 +48,11 @@ struct PaneSearchResultTableTests {
         #expect(delegate.tableView?(table, isGroupRow: 3) == true)
         #expect(delegate.tableView?(table, shouldSelectRow: 3) == false)
         #expect(delegate.tableView?(table, shouldSelectRow: 0) == true)
+
+        // Double-click runs the row's primary action; without a clicked result row nothing opens.
+        let doubleAction = try #require(table.doubleAction)
+        #expect(table.sendAction(doubleAction, to: table.target))
+        #expect(box.opened.isEmpty)
 
         let a = try #require(model.results.firstIndex { $0.url.lastPathComponent == "a.txt" })
         let row = try #require(model.order.firstIndex(of: a))
