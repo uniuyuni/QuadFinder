@@ -57,6 +57,7 @@ struct FinderInteractionModelTests {
             otherPaneCount: 0, clipboardContainsFiles: true
         ))
         #expect(model.isEnabled(.newFolder))
+        #expect(model.isEnabled(.newFile))
         #expect(model.isEnabled(.paste))
         #expect(!model.isEnabled(.open))
         #expect(!model.isEnabled(.trash))
@@ -133,6 +134,20 @@ struct FinderInteractionModelTests {
         let created = try FinderActionService().createFolder(in: root)
         #expect(created.lastPathComponent == "名称未設定フォルダ 2")
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("名称未設定フォルダ").path))
+    }
+
+    @Test func createEmptyFileUsesTheGivenNameAndNeverOverwrites() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let created = try FinderActionService().createEmptyFile(named: " メモ.txt ", in: root)
+        #expect(created.lastPathComponent == "メモ.txt")
+        #expect(try Data(contentsOf: created).isEmpty)
+        try Data("keep".utf8).write(to: created)
+        #expect(throws: FinderActionError.self) { try FinderActionService().createEmptyFile(named: "メモ.txt", in: root) }
+        #expect(try Data(contentsOf: created) == Data("keep".utf8))
+        for bad in ["", "..", "a/b"] {
+            #expect(throws: FinderActionError.self) { try FinderActionService().createEmptyFile(named: bad, in: root) }
+        }
     }
 
     @Test @MainActor func trashRunsImmediatelyWithoutConfirmation() throws {

@@ -371,7 +371,8 @@ struct PaneView: View {
             ContentUnavailableView {
                 Label(L10n.tr("空のフォルダ"), systemImage: "folder")
             } actions: {
-                Button(L10n.tr("新規フォルダ…")) { createFolder(in: pane, directory: pane.currentURL) }
+                Button(L10n.tr("新規フォルダ…")) { createItem(folder: true, in: pane, directory: pane.currentURL) }
+                Button(L10n.tr("空のファイルを作る…")) { createItem(folder: false, in: pane, directory: pane.currentURL) }
             }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if pane.viewStyle == .list {
@@ -499,8 +500,9 @@ struct PaneView: View {
             },
             perform: { action, clicked, selection in
                 let urls = Array(PaneSelectionPolicy.contextTargets(clicked: clicked, selection: selection)).sorted { $0.path < $1.path }
-                if action == .newFolder {
-                    createFolder(in: pane, directory: NewFolderDestination.resolve(clicked: clicked, currentDirectory: pane.currentURL))
+                if action == .newFolder || action == .newFile {
+                    createItem(folder: action == .newFolder, in: pane,
+                               directory: NewFolderDestination.resolve(clicked: clicked, currentDirectory: pane.currentURL))
                     return
                 }
                 performContextAction(action, urls: urls, pane: pane)
@@ -591,8 +593,8 @@ struct PaneView: View {
         case .duplicate: duplicate(urls, in: pane)
         case .rename:
             if let url = urls.first { rename(url, in: pane) }
-        case .newFolder:
-            createFolder(in: pane, directory: pane.currentURL)
+        case .newFolder, .newFile:
+            createItem(folder: action == .newFolder, in: pane, directory: pane.currentURL)
         case .trash: workspace.prepareTrash(urls: urls, paneID: paneID)
         case .compress: workspace.compressArchive(urls, in: pane)
         case .getInfo:
@@ -617,19 +619,19 @@ struct PaneView: View {
             otherPaneCount: workspace.state.panes.count - 1, clipboardContainsFiles: false
         ))
         guard model.isEnabled(action) else { return false }
-        if action == .newFolder {
-            createFolder(in: pane, directory: pane.currentURL)
+        if action == .newFolder || action == .newFile {
+            createItem(folder: action == .newFolder, in: pane, directory: pane.currentURL)
         } else {
             performContextAction(action, urls: urls, pane: pane)
         }
         return true
     }
 
-    private func createFolder(in pane: PaneState, directory: URL) {
-        let field = DialogTextField(string: L10n.tr("名称未設定フォルダ"))
+    private func createItem(folder: Bool, in pane: PaneState, directory: URL) {
+        let field = DialogTextField(string: L10n.tr(folder ? "名称未設定フォルダ" : "名称未設定.txt"))
         field.frame = NSRect(x: 0, y: 0, width: 300, height: 24)
         let alert = NSAlert()
-        alert.messageText = L10n.tr("新規フォルダ")
+        alert.messageText = L10n.tr(folder ? "新規フォルダ" : "空のファイルを作る")
         alert.accessoryView = field
         alert.addButton(withTitle: L10n.tr("作成"))
         alert.addButton(withTitle: L10n.tr("キャンセル"))
@@ -637,8 +639,16 @@ struct PaneView: View {
         field.selectText(nil)
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        workspace.performFileAction(title: L10n.tr("フォルダを作成できません"), directories: [directory],
-                                    requestedURLs: [directory], paneID: paneID, bookmark: pane.accessBookmark) { bookmark in
+        workspace.performFileAction(title: L10n.tr(folder ? "フォルダを作成できません" : "ファイルを作成できません"),
+                                    directories: [directory], requestedURLs: [directory], paneID: paneID,
+                                    bookmark: pane.accessBookmark) { bookmark in
+            guard folder else {
+                let file = try FinderActionService().createEmptyFile(named: name, in: directory)
+                workspace.operationHistory.record(.init(kind: .newFile, summary: L10n.tr("ファイルを作成"), steps: [.created(file)], itemCount: 1,
+                                                        sourceBookmark: bookmark, targetBookmark: bookmark))
+                NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: directory)
+                return
+            }
             guard !name.isEmpty, name != ".", name != "..", !name.contains("/") else { throw FinderActionError.invalidName }
             let destination = directory.appendingPathComponent(name, isDirectory: true)
             guard !FileManager.default.fileExists(atPath: destination.path) else {

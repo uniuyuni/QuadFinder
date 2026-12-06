@@ -16,7 +16,7 @@ enum NewFolderDestination {
 
 enum FinderContextAction: String, CaseIterable, Identifiable, Sendable {
     case open, quickLook, openInNewTab, openInOtherPane
-    case cut, copy, paste, duplicate, rename, newFolder, compress, trash
+    case cut, copy, paste, duplicate, rename, newFolder, newFile, compress, trash
     case getInfo, copyPath, revealInFinder, showPackageContents
     var id: String { rawValue }
 }
@@ -40,7 +40,8 @@ struct FinderContextActionModel: Sendable {
     func isEnabled(_ action: FinderContextAction) -> Bool {
         let urls = context.effectiveURLs
         switch action {
-        case .paste, .newFolder: return action == .newFolder || context.clipboardContainsFiles
+        case .newFolder, .newFile: return true
+        case .paste: return context.clipboardContainsFiles
         case .open, .quickLook, .cut, .copy, .compress, .trash, .getInfo, .copyPath, .revealInFinder:
             return !urls.isEmpty
         case .duplicate: return !urls.isEmpty

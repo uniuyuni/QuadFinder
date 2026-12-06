@@ -149,6 +149,21 @@ struct FinderActionService: Sendable {
         throw FinderActionError.destinationConflict(directory)
     }
 
+    /// Creates an empty file with exactly this name; an existing item is never replaced.
+    func createEmptyFile(named name: String, in directory: URL) throws -> URL {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != ".", trimmed != "..", !trimmed.contains("/") else {
+            throw FinderActionError.invalidName
+        }
+        let destination = directory.appendingPathComponent(trimmed, isDirectory: false)
+        do {
+            try Data().write(to: destination, options: .withoutOverwriting)
+        } catch CocoaError.fileWriteFileExists {
+            throw FinderActionError.destinationConflict(destination)
+        }
+        return destination
+    }
+
     func rename(_ url: URL, to name: String) throws -> URL {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != ".", trimmed != "..", !trimmed.contains("/") else {

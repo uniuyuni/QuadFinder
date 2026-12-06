@@ -44,8 +44,8 @@ struct NativeFileDragBridgeTests {
 
 
     @Test func operationMasksAdvertiseSupportedOperationsForTheWholeDrag() {
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: false) == [.copy, .move, .link, .delete])
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: true) == [.copy, .move, .link])
+        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: false) == [.copy, .move, .link, .generic, .delete])
+        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: true) == [.copy, .move, .link, .generic])
     }
 
     @Test func finderDestinationSemanticsMatchVolumeAndModifiers() {
@@ -99,10 +99,25 @@ struct NativeFileDragBridgeTests {
         #expect(drop.accept(sequence: 3, urls: [source]) == nil)
     }
 
+    /// AppKit hands the destination the source mask narrowed by the held keys:
+    /// Command leaves only `.generic`, Option only `.copy`. Command to another
+    /// device (move) and Command+Option (link) must still go through.
+    @Test func modifierNarrowedMaskStillAllowsMoveAndLink() {
+        let mask = NativeFileDragOperationPolicy.mask(isInsideApplication: true)
+        #expect(NativeFileDropSession.offeredOperation(.move, allowed: mask.intersection(.generic),
+                                                       modifiers: [.command]) == .move)
+        for narrowed: NSDragOperation in [.generic, .copy, [.copy, .generic], .link] {
+            #expect(NativeFileDropSession.offeredOperation(.link, allowed: mask.intersection(narrowed),
+                                                           modifiers: [.command, .option]) == .link)
+        }
+        #expect(NativeFileDropSession.offeredOperation(.copy, allowed: mask.intersection(.copy),
+                                                       modifiers: [.option]) == .copy)
+    }
+
     @Test func operationMatchesWhatTheSourceAllows() {
         #expect(NativeFileDropSession.offeredOperation(.move, allowed: .copy, modifiers: []) == .copy)
         #expect(NativeFileDropSession.offeredOperation(.move, allowed: .copy, modifiers: [.command]) == [])
-        #expect(NativeFileDropSession.offeredOperation(.link, allowed: .copy, modifiers: [.command, .option]) == [])
+        #expect(NativeFileDropSession.offeredOperation(.link, allowed: [], modifiers: [.command, .option]) == [])
         #expect(NativeFileDropSession.offeredOperation(.copy, allowed: .move, modifiers: []) == [])
         #expect(NativeFileDropSession.offeredOperation(.copy, allowed: .delete, modifiers: []) == [])
     }

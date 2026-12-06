@@ -28,6 +28,7 @@ struct FinderContextMenuView: View {
         Button(L10n.tr("複製")) { perform(.duplicate) }.disabled(!model.isEnabled(.duplicate))
         Button(L10n.tr("名前を変更…")) { perform(.rename) }.disabled(!model.isEnabled(.rename))
         Button(L10n.tr("新規フォルダ…")) { perform(.newFolder) }.disabled(!model.isEnabled(.newFolder))
+        Button(L10n.tr("空のファイルを作る…")) { perform(.newFile) }.disabled(!model.isEnabled(.newFile))
         Divider()
         if model.isEnabled(.showPackageContents) {
             Button(L10n.tr("パッケージの内容を表示")) { perform(.showPackageContents) }

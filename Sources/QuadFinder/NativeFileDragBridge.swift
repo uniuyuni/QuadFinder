@@ -53,7 +53,8 @@ enum NativeFileDragOperationPolicy {
         // The Dock Trash proposes .delete, not .move. Advertising both for an
         // external drag lets normal file destinations negotiate move and lets
         // the Trash accept the same native file-URL pasteboard items.
-        return isInsideApplication ? [.copy, .move, .link] : [.copy, .move, .link, .delete]
+        // .generic lets Command survive AppKit's modifier narrowing of the mask.
+        return isInsideApplication ? [.copy, .move, .link, .generic] : [.copy, .move, .link, .generic, .delete]
     }
 }
 
@@ -152,9 +153,16 @@ struct NativeFileDropSession {
         return operation
     }
 
+    /// `allowed` is the source's mask as AppKit narrows it by the held keys
+    /// (Option → copy, Command → generic), so Command never shows `.move` itself.
     nonisolated static func offeredOperation(_ preferred: NSDragOperation, allowed: NSDragOperation,
                                             modifiers: NSEvent.ModifierFlags) -> NSDragOperation {
-        if allowed.contains(preferred) { return preferred }
+        let permitted = switch preferred {
+        case .move: !allowed.isDisjoint(with: [.move, .generic])
+        case .link: !allowed.isEmpty // a link leaves the source untouched
+        default: allowed.contains(preferred)
+        }
+        if permitted { return preferred }
         if modifiers.intersection([.command, .option]).isEmpty, allowed.contains(.copy) {
             return .copy
         }

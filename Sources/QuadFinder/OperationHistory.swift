@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum HistoryOperationKind: String, Codable, Sendable {
-    case copy, move, rename, newFolder, duplicate, trash, symbolicLink, sync, transfer, textEdit
+    case copy, move, rename, newFolder, newFile, duplicate, trash, symbolicLink, sync, transfer, textEdit
 }
 
 struct HistoryReplayPlan: Sendable {

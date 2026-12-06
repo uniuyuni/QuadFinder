@@ -544,3 +544,8 @@
 "走査を途中で中断しました。この後の結果は含まれていません。" = "The scan was interrupted. Results after this point are not included.";
 "（読み取れなかったフォルダ %lld件）" = " (%lld unreadable folders)";
 "再検索" = "Search Again";
+"空のファイルを作る…" = "New Empty File…";
+"空のファイルを作る" = "New Empty File";
+"名称未設定.txt" = "untitled.txt";
+"ファイルを作成" = "Created file";
+"ファイルを作成できません" = "Could Not Create File";
