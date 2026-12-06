@@ -85,7 +85,7 @@ struct PaneView: View {
             .onAppear { load(pane) }
             .onDisappear {
                 browser.cancel()
-                workspace.closePaneSearch(paneID)
+                workspace.closePaneSearchDraft(paneID)
             }
             .onChange(of: pane.currentURL) { _, _ in loadCurrent() }
             .onChange(of: pane.activeTabID) { _, _ in loadCurrent() }
@@ -124,31 +124,12 @@ struct PaneView: View {
             header(pane)
             tabBar(pane)
             Divider()
-            if let search = workspace.visiblePaneSearch(paneID), let origin = search.origin {
-                PaneFileSearchView(model: search, origin: origin, start: { query in
-                    if let current = workspace.pane(id: paneID) { search.start(query, pane: current) }
-                }, retry: {
-                    if let current = workspace.pane(id: paneID) { search.retry(pane: current) }
-                }, close: {
-                    workspace.closePaneSearch(paneID)
-                }, act: { result, action in
-                    guard let current = workspace.pane(id: paneID) else { return }
-                    search.validate(result, action: action, pane: current) { url in
-                        guard workspace.visiblePaneSearch(paneID) === search,
-                              let latest = workspace.pane(id: paneID),
-                              PaneFileSearchOrigin(latest) == origin else { return }
-                        if action != .open {
-                            workspace.closePaneSearch(paneID)
-                            if latest.currentURL.standardizedFileURL != url.standardizedFileURL {
-                                workspace.navigate(paneID: paneID, to: url)
-                            }
-                        } else {
-                            workspace.openFile(url, bookmark: latest.accessBookmark, paneID: paneID,
-                                               extractsArchives: result.isArchive)
-                        }
-                    }
-                })
-                .id(origin)
+            if let draft = workspace.paneSearchDraft(paneID) {
+                searchView(root: draft.root, page: nil)
+                    .id(draft)
+            } else if let page = workspace.visibleSearchPage(paneID) {
+                searchView(root: page.root, page: page)
+                    .id(page.id)
             } else {
                 content(pane)
                     .contextMenu {
@@ -188,6 +169,39 @@ struct PaneView: View {
         }
     }
 
+    private func searchView(root: URL, page: PaneSearchPage?) -> some View {
+        PaneFileSearchView(root: root, page: page, start: { query in
+            workspace.startPaneSearch(paneID, query: query)
+        }, retry: {
+            workspace.retryPaneSearch(paneID)
+        }, close: {
+            workspace.closePaneSearch(paneID)
+        }, act: { page, result, action in
+            page.validate(result, action: action) { url in
+                // Leaving the page invalidates the check; this guards the tab and page it started on.
+                guard let latest = workspace.pane(id: paneID), latest.currentSearchPageID == page.id else { return }
+                switch action {
+                case .open:
+                    workspace.openFile(url, bookmark: latest.accessBookmark, paneID: paneID,
+                                       extractsArchives: result.isArchive)
+                case .openFolder:
+                    workspace.navigate(paneID: paneID, to: url)
+                case .showFolder:
+                    // Select the item so it is clear which entry of the folder was the result.
+                    workspace.navigate(paneID: paneID, to: url)
+                    workspace.setSelection([result.url], in: paneID, propagateLinks: false)
+                }
+            }
+        })
+    }
+
+    private func tabLabel(_ tab: TabState) -> (title: String, icon: String) {
+        if let id = tab.currentSearchPageID, let page = workspace.searchPages.page(id) {
+            return (page.queryText, "magnifyingglass")
+        }
+        return (tab.currentURL.lastPathComponent.isEmpty ? "/" : tab.currentURL.lastPathComponent, "folder")
+    }
+
     private func tabBar(_ pane: PaneState) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 3) {
@@ -196,7 +210,8 @@ struct PaneView: View {
                         Button {
                             workspace.selectTab(tab.id, in: paneID)
                         } label: {
-                            Label(tab.currentURL.lastPathComponent.isEmpty ? "/" : tab.currentURL.lastPathComponent, systemImage: "folder")
+                            let label = tabLabel(tab)
+                            Label(label.title, systemImage: label.icon)
                                 .lineLimit(1)
                         }
                         .buttonStyle(.plain)

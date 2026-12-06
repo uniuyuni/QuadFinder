@@ -10,8 +10,8 @@ struct PaneSearchResultTableTests {
         var retries = 0
     }
 
-    private func view(_ model: PaneFileSearchModel, interrupted: Int?, box: Box) -> PaneSearchResultTable {
-        PaneSearchResultTable(model: model, interruptedFolders: interrupted,
+    private func view(_ model: PaneSearchPage, interrupted: Int?, box: Box) -> PaneSearchResultTable {
+        PaneSearchResultTable(page: model, interruptedFolders: interrupted,
                               selection: Binding(get: { box.selection }, set: { box.selection = $0 }),
                               retry: { box.retries += 1 })
     }
@@ -20,13 +20,11 @@ struct PaneSearchResultTableTests {
         (view as? NSTableView) ?? view.subviews.lazy.compactMap { findTable(in: $0) }.first
     }
 
-    private func searchedModel(_ names: [String]) async throws -> (PaneFileSearchModel, URL) {
+    private func searchedModel(_ names: [String]) async throws -> (PaneSearchPage, URL) {
         let root = try makeSearchTestDirectory()
         for name in names { try Data().write(to: root.appendingPathComponent(name)) }
-        let pane = PaneState(currentURL: root)
-        let model = PaneFileSearchModel()
-        model.show(.init(pane))
-        model.start("txt", pane: pane)
+        let model = try #require(PaneSearchPage(root: root, bookmark: nil, showsHiddenFiles: false, query: "txt"))
+        PaneFileSearchModel().start(model)
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while model.phase != .finished(.complete), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -84,16 +82,15 @@ struct PaneSearchResultTableTests {
             return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
         }
         defer { release.signal() }
-        let pane = PaneState(currentURL: root)
-        let model = PaneFileSearchModel(scanner: scanner)
-        model.show(.init(pane))
+        let model = try #require(PaneSearchPage(root: root, bookmark: nil, showsHiddenFiles: false, query: "txt"))
+        let runner = PaneFileSearchModel(scanner: scanner)
         let host = NSHostingView(rootView: view(model, interrupted: nil, box: Box()))
         host.frame = NSRect(x: 0, y: 0, width: 600, height: 300)
         host.layoutSubtreeIfNeeded()
         let table = try #require(findTable(in: host))
         #expect(table.numberOfRows == 0)
 
-        model.start("txt", pane: pane)
+        runner.start(model)
         let deadline = ContinuousClock.now.advanced(by: .seconds(4))
         while table.numberOfRows < 2, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))

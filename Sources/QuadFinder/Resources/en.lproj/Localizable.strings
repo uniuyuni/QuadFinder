@@ -544,6 +544,9 @@
 "走査を途中で中断しました。この後の結果は含まれていません。" = "The scan was interrupted. Results after this point are not included.";
 "（読み取れなかったフォルダ %lld件）" = " (%lld unreadable folders)";
 "再検索" = "Search Again";
+"このフォルダを開く" = "Open This Folder";
+"結果は保持されていません" = "Results are no longer kept";
+"検索中のため連動しませんでした" = "Not linked: this pane is showing a search";
 "空のファイルを作る…" = "New Empty File…";
 "空のファイルを作る" = "New Empty File";
 "名称未設定.txt" = "untitled.txt";

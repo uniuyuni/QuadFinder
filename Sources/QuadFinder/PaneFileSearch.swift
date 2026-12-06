@@ -34,8 +34,7 @@ struct PaneFileSearchOrigin: Hashable, Sendable {
 }
 
 struct PaneFileSearchRequest: Sendable {
-    let id = UUID()
-    let origin: PaneFileSearchOrigin
+    let root: URL
     let query: PaneFileSearchQuery
     let showsHiddenFiles: Bool
     let bookmark: Data?
@@ -141,7 +140,7 @@ struct PaneFileSearchScanner: Sendable {
     func scan(_ request: PaneFileSearchRequest, publish: @escaping Publish) async -> PaneFileSearchCompletion {
         let cancelled = OSAllocatedUnfairLock(initialState: false)
         return await withTaskCancellationHandler {
-            (try? await SecurityScopeAccess().withAccess(to: request.origin.root, bookmark: request.bookmark) { root in
+            (try? await SecurityScopeAccess().withAccess(to: request.root, bookmark: request.bookmark) { root in
                 await withCheckedContinuation { continuation in
                     queue.async {
                         let outcome = walk(root: root, request: request, cancelled: cancelled, publish: publish)

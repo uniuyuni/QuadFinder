@@ -183,11 +183,9 @@ struct PaneFileSearchTests {
     }
 
     @Test func mountedSearchFieldSubmitsOnlyAfterMarkedTextIsCommitted() async throws {
-        let pane = PaneState(currentURL: URL(fileURLWithPath: "/tmp"))
-        let origin = PaneFileSearchOrigin(pane)
         var submissions: [String] = []
-        let host = NSHostingView(rootView: PaneFileSearchView(model: PaneFileSearchModel(), origin: origin,
-            start: { submissions.append($0) }, retry: {}, close: {}, act: { _, _ in }))
+        let host = NSHostingView(rootView: PaneFileSearchView(root: URL(fileURLWithPath: "/tmp"), page: nil,
+            start: { submissions.append($0) }, retry: {}, close: {}, act: { _, _, _ in }))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 320),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
@@ -222,7 +220,7 @@ struct PaneFileSearchTests {
     }
 
     private func searchRequest(_ root: URL, input: String, showsHiddenFiles: Bool = false) throws -> PaneFileSearchRequest {
-        .init(origin: .init(PaneState(currentURL: root)), query: try #require(PaneFileSearchQuery(input)),
+        .init(root: root.standardizedFileURL, query: try #require(PaneFileSearchQuery(input)),
               showsHiddenFiles: showsHiddenFiles, bookmark: nil)
     }
 }

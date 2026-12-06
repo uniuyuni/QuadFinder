@@ -44,6 +44,38 @@ struct PaneLinkTests {
         #expect(store.paneNotifications[rightID] == nil)
     }
 
+    @Test func panesShowingASearchNeitherLeadNorFollowLinkedNavigation() async throws {
+        let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: base) }
+        let left = base.appendingPathComponent("left")
+        let right = base.appendingPathComponent("right")
+        for side in [left, right] {
+            try FileManager.default.createDirectory(at: side.appendingPathComponent("shared"), withIntermediateDirectories: true)
+        }
+        let store = makeStore()
+        let leftID = store.state.activePaneID
+        store.navigate(paneID: leftID, to: left)
+        store.addPane()
+        let rightID = store.state.activePaneID
+        store.navigate(paneID: rightID, to: right)
+        store.setPaneLinkGroup([leftID, rightID], followsNavigation: true, followsSelection: false)
+
+        // The follower is on a search page: it stays there and is told why.
+        store.startPaneSearch(rightID, query: "shared")
+        store.navigate(paneID: leftID, to: left.appendingPathComponent("shared"))
+        await store.waitForLinkPropagation()
+        #expect(store.pane(id: rightID)?.currentSearchPageID != nil)
+        #expect(store.paneNotifications[rightID] == L10n.tr("検索中のため連動しませんでした"))
+
+        // The leader is on a search page: opening a folder from it moves only that pane.
+        store.goBack(paneID: rightID)
+        store.navigate(paneID: leftID, to: left)
+        store.startPaneSearch(leftID, query: "shared")
+        store.navigate(paneID: leftID, to: left.appendingPathComponent("shared"))
+        await store.waitForLinkPropagation()
+        #expect(store.pane(id: rightID)?.currentURL == right)
+    }
+
     @Test func missingRelativeChildDoesNotMoveTargetAndNotifies() async throws {
         let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: base) }

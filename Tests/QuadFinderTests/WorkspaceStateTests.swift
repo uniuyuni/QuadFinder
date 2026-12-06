@@ -8,7 +8,7 @@ struct WorkspaceStateTests {
         WorkspaceStore(persistence: MemoryWorkspacePersistence(storage: .init()))
     }
 
-    @Test func applyingTheSamePaneSetClosesSearchWithoutPersistingIt() throws {
+    @Test func applyingTheSamePaneSetClosesSearchWithoutPersistingIt() async throws {
         let root = try makeSearchTestDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let paneSets = PaneSetStore(directoryURL: root)
@@ -18,7 +18,7 @@ struct WorkspaceStateTests {
         let saved = try paneSets.save(name: "Search test", workspace: store.state)
         let original = store.state
         store.openPaneSearch(paneID)
-        let search = try #require(store.visiblePaneSearch(paneID))
+        #expect(store.paneSearchDraft(paneID) != nil)
         #expect(store.state == original)
         let encoded = try JSONEncoder().encode(store.state)
         #expect(try JSONDecoder().decode(WorkspaceState.self, from: encoded) == original)
@@ -35,11 +35,26 @@ struct WorkspaceStateTests {
 
         store.applyPaneSet(saved.id)
         #expect(!store.isPaneSearching(paneID))
-        #expect(search.origin == nil)
-        #expect(store.state == original)
+
+        // A search page is part of the live history only: applying the set drops it.
+        store.navigate(paneID: paneID, to: root)
+        store.startPaneSearch(paneID, query: "example")
+        let page = try #require(store.visibleSearchPage(paneID))
+        store.prepareDrop(sourcePaneID: nil, targetPaneID: paneID, urls: [root.appendingPathComponent("example")])
+        #expect(store.pendingDrop == nil)
+        let restored = try JSONDecoder().decode(WorkspaceState.self, from: JSONEncoder().encode(store.state))
+        #expect(restored.panes.allSatisfy { $0.currentSearchPageID == nil })
+        store.applyPaneSet(saved.id)
+        #expect(!store.isPaneSearching(paneID))
+        #expect(store.searchPages.page(page.id) == nil)
     }
 
-    @Test func searchClosesWhenItsTabOrFolderChanges() throws {
+    @Test func draftClosesWithItsTabOrFolderButAPageStaysInTheHistory() async throws {
+        let root = try makeSearchTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("報告書", isDirectory: true),
+                                                withIntermediateDirectories: false)
+        try Data().write(to: root.appendingPathComponent("報告.txt"))
         let store = makeStore()
         let id = store.state.activePaneID
         let tab = try #require(store.activePane?.activeTabID)
@@ -48,8 +63,99 @@ struct WorkspaceStateTests {
         store.selectTab(tab, in: id)
         #expect(!store.isPaneSearching(id))
         store.openPaneSearch(id)
-        store.navigate(paneID: id, to: URL(fileURLWithPath: "/tmp/search-navigation"))
+        store.navigate(paneID: id, to: root)
         #expect(!store.isPaneSearching(id))
+
+        // Search in /root, then go to the result's folder, which is the root itself.
+        store.openPaneSearch(id)
+        store.startPaneSearch(id, query: "報告")
+        #expect(store.paneSearchDraft(id) == nil)
+        let page = try #require(store.visibleSearchPage(id))
+        try await waitFor { page.phase == .finished(.complete) }
+        #expect(page.results.count == 2)
+        #expect(store.activePane?.currentURL == root.standardizedFileURL)
+        store.navigate(paneID: id, to: root)
+        #expect(!store.isPaneSearching(id))
+        #expect(store.activePane?.backwardHistory.last == .search(page.id, root: page.root))
+
+        store.goBack(paneID: id)
+        #expect(store.visibleSearchPage(id) === page)
+        #expect(page.results.count == 2)
+        #expect(page.phase == .finished(.complete))
+        store.goForward(paneID: id)
+        #expect(store.visibleSearchPage(id) == nil)
+        #expect(store.activePane?.currentURL == root)
+
+        // Back to the page and search again in place: Forward stays.
+        store.goBack(paneID: id)
+        store.retryPaneSearch(id)
+        try await waitFor { page.phase == .finished(.complete) }
+        #expect(store.activePane?.forwardHistory.count == 1)
+
+        // Closing the page goes to its root and records it like any other move.
+        store.closePaneSearch(id)
+        #expect(store.visibleSearchPage(id) == nil)
+        #expect(store.activePane?.backwardHistory.last == .search(page.id, root: page.root))
+    }
+
+    @Test func searchesInTheSameFolderAreSeparatePointsAndBranchingDropsThePage() async throws {
+        let root = try makeSearchTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = makeStore()
+        let id = store.state.activePaneID
+        store.navigate(paneID: id, to: root)
+        store.startPaneSearch(id, query: "a")
+        let first = try #require(store.visibleSearchPage(id))
+        store.startPaneSearch(id, query: "b")
+        let second = try #require(store.visibleSearchPage(id))
+        #expect(first.id != second.id)
+        #expect(first.queryText == "a" && second.queryText == "b")
+        #expect(store.activePane?.backwardHistory.suffix(2) == [.folder(root), .search(first.id, root: first.root)])
+        try await waitFor { second.phase == .finished(.complete) }
+
+        // Going back to the first page and starting a new search discards the second from Forward.
+        store.goBack(paneID: id)
+        #expect(store.visibleSearchPage(id) === first)
+        store.startPaneSearch(id, query: "c")
+        #expect(store.searchPages.page(second.id) == nil)
+        #expect(store.searchPages.page(first.id) === first)
+    }
+
+    @Test func tabOperationsKeepMoveAndDropSearchPages() async throws {
+        let root = try makeSearchTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = makeStore()
+        let source = store.state.activePaneID
+        store.addPane()
+        let target = store.state.activePaneID
+        store.navigate(paneID: source, to: root)
+        store.addTab(to: source)
+        let searchTab = try #require(store.pane(id: source)?.activeTabID)
+        store.startPaneSearch(source, query: "x")
+        let page = try #require(store.visibleSearchPage(source))
+        #expect(store.searchingPaneIDs == [source])
+        // A pane showing a search is not offered as a destination.
+        #expect(store.destinationCandidates(excluding: target).isEmpty)
+
+        // Maximizing another pane keeps the page shown.
+        store.activate(target)
+        store.toggleMaximize()
+        #expect(store.visibleSearchPage(source) === page)
+        store.toggleMaximize()
+
+        // A duplicate has folders only.
+        store.transferTab(searchTab, from: source, to: target, copy: true)
+        #expect(store.pane(id: target)?.currentSearchPageID == nil)
+        #expect(store.pane(id: target)?.tabs.allSatisfy { tab in
+            !(tab.backwardHistory + tab.forwardHistory).contains { if case .search = $0 { true } else { false } }
+        } == true)
+
+        // Moving the tab keeps its page; closing the tab drops it.
+        store.transferTab(searchTab, from: source, to: target, copy: false)
+        #expect(store.visibleSearchPage(target) === page)
+        #expect(store.searchPages.page(page.id) === page)
+        store.closeTab(searchTab, in: target)
+        #expect(store.searchPages.page(page.id) == nil)
     }
 
     @Test func addsAtMostFourIndependentPanes() {
@@ -486,4 +592,13 @@ struct FileSystemServiceTests {
         #expect(!FileManager.default.fileExists(atPath: inSibling.path))
         #expect(FileManager.default.fileExists(atPath: original.path))
     }
+}
+
+@MainActor
+private func waitFor(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+    while !condition(), ContinuousClock.now < deadline {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    try #require(condition())
 }

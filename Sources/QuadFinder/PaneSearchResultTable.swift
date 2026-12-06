@@ -3,9 +3,9 @@ import SwiftUI
 
 /// Search results backed by NSTableView. Rows are read by index from the model,
 /// so additions and re-sorting cost a reload of the visible rows, not a diff.
-/// It holds the model, not copies of its arrays, so appending a batch does not copy every row.
+/// It holds the page, not copies of its arrays, so appending a batch does not copy every row.
 struct PaneSearchResultTable: NSViewRepresentable {
-    @ObservedObject var model: PaneFileSearchModel
+    @ObservedObject var page: PaneSearchPage
     /// Unreadable-folder count when the scan was interrupted; adds the last row.
     let interruptedFolders: Int?
     /// Index into `results`.
@@ -15,7 +15,8 @@ struct PaneSearchResultTable: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let table = NSTableView()
+        // Opening a page from the history puts the focus on its results, so ⌘[ and ⌘] keep working.
+        let table = FocusingTableView()
         table.dataSource = context.coordinator
         table.delegate = context.coordinator
         table.allowsMultipleSelection = false
@@ -50,6 +51,19 @@ struct PaneSearchResultTable: NSViewRepresentable {
         if let table = scroll.documentView as? NSTableView { context.coordinator.update(table) }
     }
 
+    private final class FocusingTableView: NSTableView {
+        private var requestedFocus = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil, !requestedFocus else { return }
+            requestedFocus = true
+            Task { @MainActor [weak self] in
+                if let self { window?.makeFirstResponder(self) }
+            }
+        }
+    }
+
     @MainActor final class Coordinator: NSObject, NSTableViewDataSource, NSTableViewDelegate {
         var parent: PaneSearchResultTable
         private var shownOrder: [Int] = []
@@ -59,7 +73,7 @@ struct PaneSearchResultTable: NSViewRepresentable {
 
         init(_ parent: PaneSearchResultTable) { self.parent = parent }
 
-        private var order: [Int] { parent.model.order }
+        private var order: [Int] { parent.page.order }
         private var hasInterruptionRow: Bool { parent.interruptedFolders != nil }
         private func isInterruptionRow(_ row: Int) -> Bool { row == order.count }
 
@@ -72,10 +86,10 @@ struct PaneSearchResultTable: NSViewRepresentable {
                 table.reloadData()
                 applyingSelection = false
             }
-            if shownSort != .some(parent.model.sort) {
-                shownSort = .some(parent.model.sort)
+            if shownSort != .some(parent.page.sort) {
+                shownSort = .some(parent.page.sort)
                 applyingSelection = true
-                table.sortDescriptors = parent.model.sort.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
+                table.sortDescriptors = parent.page.sort.map { [NSSortDescriptor(key: $0.column.rawValue, ascending: $0.ascending)] } ?? []
                 applyingSelection = false
             }
             let row = parent.selection.flatMap { order.firstIndex(of: $0) }
@@ -97,7 +111,7 @@ struct PaneSearchResultTable: NSViewRepresentable {
             if isInterruptionRow(row) { return tableColumn == nil ? interruptionView(tableView) : nil }
             guard let tableColumn, order.indices.contains(row),
                   let column = PaneSearchColumn(rawValue: tableColumn.identifier.rawValue) else { return nil }
-            let result = parent.model.results[order[row]]
+            let result = parent.page.results[order[row]]
             let id = NSUserInterfaceItemIdentifier("PaneSearchCell")
             let label = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField) ?? {
                 let label = NSTextField(labelWithString: "")
@@ -158,7 +172,7 @@ struct PaneSearchResultTable: NSViewRepresentable {
                 descriptor.key.flatMap(PaneSearchColumn.init(rawValue:)).map { PaneSearchSort(column: $0, ascending: descriptor.ascending) }
             }
             shownSort = .some(sort)
-            parent.model.setSort(sort)
+            parent.page.setSort(sort)
         }
     }
 }

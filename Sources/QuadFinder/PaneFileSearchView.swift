@@ -1,83 +1,123 @@
 import AppKit
 import SwiftUI
 
+/// A draft (`page == nil`) shows only the field; a search page also shows its results.
 struct PaneFileSearchView: View {
-    @ObservedObject var model: PaneFileSearchModel
-    let origin: PaneFileSearchOrigin
+    let root: URL
+    let page: PaneSearchPage?
     let start: (String) -> Void
     let retry: () -> Void
     let close: () -> Void
-    let act: (PaneFileSearchResult, PaneFileSearchResult.Action) -> Void
+    let act: (PaneSearchPage, PaneFileSearchResult, PaneFileSearchResult.Action) -> Void
 
-    @State private var query = ""
-    /// Index into `model.results`, which only grows during one search.
-    @State private var selection: Int?
-    private var isRunning: Bool { model.phase == .waiting || model.phase == .scanning }
+    /// Starts as the page's query; an edit left unsubmitted is dropped with the view.
+    @State private var query: String
+
+    init(root: URL, page: PaneSearchPage?, start: @escaping (String) -> Void, retry: @escaping () -> Void,
+         close: @escaping () -> Void,
+         act: @escaping (PaneSearchPage, PaneFileSearchResult, PaneFileSearchResult.Action) -> Void) {
+        self.root = root
+        self.page = page
+        self.start = start
+        self.retry = retry
+        self.close = close
+        self.act = act
+        _query = State(initialValue: page?.queryText ?? "")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
-                PaneSearchField(text: $query, submit: search)
+                PaneSearchField(text: $query, focusesOnAppear: page == nil, submit: search)
                     .frame(height: 24)
                 Button(L10n.tr("検索")) { search(query) }
                     .disabled(PaneFileSearchQuery(query) == nil)
-                if isRunning { Button(L10n.tr("中止")) { model.cancel() } }
+                if let page { PaneSearchCancelButton(page: page) }
                 Button(action: close) { Image(systemName: "xmark") }
                     .accessibilityLabel(L10n.tr("検索を閉じる"))
                     .help(L10n.tr("検索を閉じる"))
             }
-            let path = L10n.format("検索対象 %@", origin.root.path)
+            let path = L10n.format("検索対象 %@", root.path)
             Text(path)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(path)
-            PaneSearchResultTable(model: model, interruptedFolders: interruptedFolders, selection: $selection,
-                                  retry: {
-                                      selection = nil
-                                      retry()
-                                  })
-            if let status {
-                Text(status).font(.caption)
+            if let page {
+                PaneSearchPageContent(page: page, retry: retry, act: { act(page, $0, $1) })
+            } else {
+                Spacer()
             }
-            if let issue = model.actionIssue {
-                Text(L10n.tr(issue == .unverified
-                    ? "項目の同一性を確認できません。再検索してください。"
-                    : "項目が移動または差し替えられました。再検索してください。"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            ViewThatFits(in: .horizontal) {
-                HStack { resultButtons }
-                VStack(alignment: .leading) { resultButtons }
-            }
-            .disabled(selectedResult == nil || model.isCheckingResult)
         }
         .padding(8)
     }
 
+    private func search(_ query: String) {
+        guard PaneFileSearchQuery(query) != nil else { return }
+        start(query)
+    }
+}
+
+private struct PaneSearchCancelButton: View {
+    @ObservedObject var page: PaneSearchPage
+
+    var body: some View {
+        if page.isRunning { Button(L10n.tr("中止")) { page.interrupt() } }
+    }
+}
+
+private struct PaneSearchPageContent: View {
+    @ObservedObject var page: PaneSearchPage
+    let retry: () -> Void
+    let act: (PaneFileSearchResult, PaneFileSearchResult.Action) -> Void
+
+    var body: some View {
+        if page.isReleased {
+            VStack(spacing: 8) {
+                Spacer()
+                Text(L10n.tr("結果は保持されていません")).foregroundStyle(.secondary)
+                Button(L10n.tr("再検索"), action: retry)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity)
+        } else {
+            PaneSearchResultTable(page: page, interruptedFolders: interruptedFolders,
+                                  selection: $page.selection, retry: retry)
+        }
+        if let status {
+            Text(status).font(.caption)
+        }
+        if let issue = page.actionIssue {
+            Text(L10n.tr(issue == .unverified
+                ? "項目の同一性を確認できません。再検索してください。"
+                : "項目が移動または差し替えられました。再検索してください。"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        ViewThatFits(in: .horizontal) {
+            HStack { resultButtons }
+            VStack(alignment: .leading) { resultButtons }
+        }
+        .disabled(selectedResult == nil || page.isCheckingResult)
+    }
+
     private var interruptedFolders: Int? {
-        if case .finished(.interrupted(let unreadable)) = model.phase { unreadable } else { nil }
+        if case .finished(.interrupted(let unreadable)) = page.phase { unreadable } else { nil }
     }
 
     private var selectedResult: PaneFileSearchResult? {
-        selection.flatMap { model.results.indices.contains($0) ? model.results[$0] : nil }
+        page.selection.flatMap { page.results.indices.contains($0) ? page.results[$0] : nil }
     }
 
     @ViewBuilder
     private var resultButtons: some View {
-        Button(L10n.tr(selectedResult?.isArchive == true ? "展開…" : "開く")) {
-            actOnSelection(selectedResult?.kind == .folder ? .openFolder : .open)
+        let isFolder = selectedResult?.kind == .folder
+        Button(L10n.tr(isFolder ? "このフォルダを開く" : selectedResult?.isArchive == true ? "展開…" : "開く")) {
+            actOnSelection(isFolder ? .openFolder : .open)
         }
         Button(L10n.tr("保存先フォルダに移動")) { actOnSelection(.showFolder) }
-        if model.isCheckingResult { ProgressView().controlSize(.small) }
-    }
-
-    private func search(_ query: String) {
-        guard PaneFileSearchQuery(query) != nil else { return }
-        selection = nil
-        start(query)
+        if page.isCheckingResult { ProgressView().controlSize(.small) }
     }
 
     private func actOnSelection(_ action: PaneFileSearchResult.Action) {
@@ -85,9 +125,8 @@ struct PaneFileSearchView: View {
     }
 
     private var status: String? {
-        let count = Int64(model.results.count)
-        switch model.phase {
-        case .ready: return nil
+        let count = Int64(page.resultCount)
+        switch page.phase {
         case .waiting: return L10n.tr("前の検索の読み取りが終わるまで待機中")
         case .scanning: return L10n.format("検索中（%lld件）", count)
         case .finished(.complete): return count == 0
@@ -95,19 +134,21 @@ struct PaneFileSearchView: View {
         case .finished(.partial(let unreadable)):
             return L10n.format("部分結果（%1$lld件一致、未検索のフォルダ %2$lld件）", count, Int64(unreadable))
         case .finished(.rootFailed): return L10n.tr("検索対象のフォルダを読み取れません")
-        case .finished(.interrupted): return nil
+        case .finished(.interrupted): return page.isReleased ? L10n.format("%lld件一致", count) : nil
         }
     }
 }
 
 private struct PaneSearchField: NSViewRepresentable {
     @Binding var text: String
+    var focusesOnAppear: Bool
     var submit: (String) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSTextField {
         let field = SearchTextField(string: text)
+        field.focusesOnAppear = focusesOnAppear
         field.placeholderString = L10n.tr("ファイル名")
         field.setAccessibilityLabel(L10n.tr("ファイル名"))
         field.usesSingleLineMode = true
@@ -121,11 +162,12 @@ private struct PaneSearchField: NSViewRepresentable {
     }
 
     private final class SearchTextField: NSTextField {
+        var focusesOnAppear = true
         private var requestedFocus = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
-            guard window != nil, !requestedFocus else { return }
+            guard window != nil, focusesOnAppear, !requestedFocus else { return }
             requestedFocus = true
             Task { @MainActor [weak self] in
                 if let self { window?.makeFirstResponder(self) }

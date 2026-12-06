@@ -45,16 +45,13 @@ enum EnteredFolderPath {
 final class WorkspaceStore: ObservableObject {
     static let windowScopePolicy = WindowScopePolicy.singleWindow
     @Published private(set) var state: WorkspaceState {
-        didSet {
-            for id in searchingPaneIDs {
-                if paneSearches[id]?.origin != pane(id: id).map(PaneFileSearchOrigin.init) {
-                    closePaneSearch(id)
-                }
-            }
-        }
+        didSet { synchronizeSearches() }
     }
-    @Published private(set) var searchingPaneIDs: Set<UUID> = []
-    private var paneSearches: [UUID: PaneFileSearchModel] = [:]
+    /// Search fields opened from "File Search…" and not run yet. Not part of the history.
+    @Published private(set) var searchDrafts: [UUID: PaneFileSearchOrigin] = [:]
+    let searchPages: PaneSearchPageStore
+    private var searchRunners: [UUID: PaneFileSearchModel] = [:]
+    private let makeSearchRunner: @MainActor () -> PaneFileSearchModel
     @Published var error: UserFacingError?
     @Published var pendingDrop: PendingDrop?
     @Published var pendingTransfer: PendingTransfer?
@@ -108,8 +105,12 @@ final class WorkspaceStore: ObservableObject {
         fileSystem: FileSystemService = FileSystemService(),
         operationQueue: FileOperationQueue? = nil,
         paneSets: PaneSetStore? = nil,
-        comparisonController: ComparisonController? = nil
+        comparisonController: ComparisonController? = nil,
+        searchPages: PaneSearchPageStore? = nil,
+        makeSearchRunner: @escaping @MainActor () -> PaneFileSearchModel = { PaneFileSearchModel() }
     ) {
+        self.searchPages = searchPages ?? PaneSearchPageStore()
+        self.makeSearchRunner = makeSearchRunner
         self.persistence = persistence
         self.fileSystem = fileSystem
         let history = OperationHistoryStore()
@@ -170,31 +171,88 @@ final class WorkspaceStore: ObservableObject {
     var activePane: PaneState? { pane(id: state.activePaneID) }
     var isActivePaneSearching: Bool { isPaneSearching(state.activePaneID) }
 
-    func isPaneSearching(_ id: UUID) -> Bool { searchingPaneIDs.contains(id) }
+    /// The pane shows a search draft, or its active tab is on a search page.
+    func isPaneSearching(_ id: UUID) -> Bool {
+        searchDrafts[id] != nil || pane(id: id)?.currentSearchPageID != nil
+    }
 
-    func visiblePaneSearch(_ id: UUID) -> PaneFileSearchModel? {
-        isPaneSearching(id) ? paneSearches[id] : nil
+    var searchingPaneIDs: Set<UUID> { Set(state.panes.map(\.id).filter(isPaneSearching)) }
+
+    func paneSearchDraft(_ id: UUID) -> PaneFileSearchOrigin? { searchDrafts[id] }
+
+    /// The search page the pane's active tab shows.
+    func visibleSearchPage(_ id: UUID) -> PaneSearchPage? {
+        pane(id: id)?.currentSearchPageID.flatMap(searchPages.page)
     }
 
     func openPaneSearch(_ id: UUID) {
         guard let pane = pane(id: id), !isPaneSearching(id) else { return }
-        let search = paneSearches[id] ?? PaneFileSearchModel()
-        search.onIdle = { [weak self] in
-            guard let self, !self.isPaneSearching(id) else { return }
-            self.paneSearches[id] = nil
-        }
-        paneSearches[id] = search
-        search.show(PaneFileSearchOrigin(pane))
-        searchingPaneIDs.insert(id)
+        searchDrafts[id] = PaneFileSearchOrigin(pane)
         activate(id)
         reloadQuickLookForActivePane()
     }
 
+    /// Closes the draft only; a search page stays in the history.
+    func closePaneSearchDraft(_ id: UUID) {
+        searchDrafts[id] = nil
+    }
+
+    /// The close button: closes the draft, or leaves the search page for its root folder.
     func closePaneSearch(_ id: UUID) {
-        guard isPaneSearching(id) else { return }
-        searchingPaneIDs.remove(id)
-        paneSearches[id]?.close()
-        if paneSearches[id]?.isIdle == true { paneSearches[id] = nil }
+        if searchDrafts[id] != nil {
+            closePaneSearchDraft(id)
+        } else if let page = visibleSearchPage(id) {
+            navigate(paneID: id, to: page.root)
+        }
+    }
+
+    /// Runs `query` as a new search page in the pane's current folder (the root while on a page).
+    func startPaneSearch(_ id: UUID, query: String) {
+        guard let pane = pane(id: id),
+              let page = searchPages.create(root: pane.currentURL, bookmark: pane.accessBookmark,
+                                            showsHiddenFiles: pane.showsHiddenFiles, query: query) else { return }
+        searchDrafts[id] = nil
+        updatePane(id: id) { pane in
+            pane.move(to: .search(page.id, root: page.root))
+            pane.selectedURLs.removeAll()
+        }
+        if id == state.activePaneID { QuickLookPresenter.shared.reloadSelection([]) }
+        searchRunner(id).start(page)
+    }
+
+    /// Scans the shown page again; the history is unchanged, so Forward stays.
+    func retryPaneSearch(_ id: UUID) {
+        guard let page = visibleSearchPage(id) else { return }
+        searchRunner(id).start(page)
+    }
+
+    private func searchRunner(_ id: UUID) -> PaneFileSearchModel {
+        if let runner = searchRunners[id] { return runner }
+        let runner = makeSearchRunner()
+        searchRunners[id] = runner
+        return runner
+    }
+
+    /// The single synchronization point for searches after any workspace change.
+    private func synchronizeSearches() {
+        // A draft closes when its tab or folder changes, or the tab moves to a search page.
+        for (id, origin) in searchDrafts {
+            if let pane = pane(id: id), pane.currentSearchPageID == nil, PaneFileSearchOrigin(pane) == origin { continue }
+            searchDrafts[id] = nil
+        }
+        var referenced = Set<PaneSearchPageID>()
+        var visible: [UUID: PaneSearchPageID] = [:]
+        for pane in state.panes {
+            for tab in pane.tabs {
+                for point in tab.backwardHistory + tab.forwardHistory + [tab.currentPoint] {
+                    if case .search(let page, _) = point { referenced.insert(page) }
+                }
+            }
+            if let page = pane.currentSearchPageID { visible[pane.id] = page }
+        }
+        searchPages.synchronize(referenced: referenced, visible: visible)
+        let paneIDs = Set(state.panes.map(\.id))
+        searchRunners = searchRunners.filter { paneIDs.contains($0.key) }
     }
     var canAddPane: Bool { state.panes.count < 4 }
     var canClosePane: Bool { state.panes.count > 1 }
@@ -394,6 +452,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func navigate(paneID: UUID, to url: URL, recordHistory: Bool = true, bookmark: Data? = nil, propagateLinks: Bool = true) {
+        // A pane showing a search does not lead linked panes.
+        let propagateLinks = propagateLinks && !isPaneSearching(paneID)
         let previousURL = pane(id: paneID)?.currentURL
         updatePane(id: paneID) { pane in
             pane.move(to: .folder(url), recordHistory: recordHistory)
@@ -816,7 +876,7 @@ final class WorkspaceStore: ObservableObject {
 
     func destinationCandidates(excluding paneID: UUID) -> [DestinationCandidate] {
         state.orderedPaneIDs.enumerated().compactMap { index, id in
-            guard id != paneID, let pane = pane(id: id) else { return nil }
+            guard id != paneID, !isPaneSearching(id), let pane = pane(id: id) else { return nil }
             return DestinationCandidate(
                 paneID: id,
                 paneNumber: index + 1,
@@ -838,7 +898,7 @@ final class WorkspaceStore: ObservableObject {
         linkEventTokens.removeAll()
         linkTasks.forEach { $0.cancel() }
         linkTasks.removeAll()
-        for paneID in searchingPaneIDs { closePaneSearch(paneID) }
+        searchDrafts.removeAll()
         state = restored
         recentlyClosedPane = nil
         reloadQuickLookForActivePane()
@@ -951,7 +1011,9 @@ final class WorkspaceStore: ObservableObject {
                 guard let self else { return }
                 let exists = await self.resourceExists(candidate, bookmark: bookmark, requiresDirectory: true)
                 guard self.linkGeneration == generation, self.linkEventTokens[eventKey] == eventToken else { return }
-                if exists {
+                if self.isPaneSearching(id) {
+                    self.paneNotifications[id] = L10n.tr("検索中のため連動しませんでした")
+                } else if exists {
                     self.navigate(paneID: id, to: candidate, propagateLinks: false)
                     self.paneNotifications[id] = nil
                 } else {
@@ -986,7 +1048,9 @@ final class WorkspaceStore: ObservableObject {
                 }
                 let allExist = checks.allSatisfy { $0 }
                 guard self.linkGeneration == generation, self.linkEventTokens[eventKey] == eventToken else { return }
-                if allExist {
+                if self.isPaneSearching(id) {
+                    self.paneNotifications[id] = L10n.tr("検索中のため連動しませんでした")
+                } else if allExist {
                     self.setSelection(Set(urls), in: id, propagateLinks: false)
                     self.paneNotifications[id] = nil
                 } else {
