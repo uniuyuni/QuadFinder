@@ -44,7 +44,17 @@ enum EnteredFolderPath {
 @MainActor
 final class WorkspaceStore: ObservableObject {
     static let windowScopePolicy = WindowScopePolicy.singleWindow
-    @Published private(set) var state: WorkspaceState
+    @Published private(set) var state: WorkspaceState {
+        didSet {
+            for id in searchingPaneIDs {
+                if paneSearches[id]?.origin != pane(id: id).map(PaneFileSearchOrigin.init) {
+                    closePaneSearch(id)
+                }
+            }
+        }
+    }
+    @Published private(set) var searchingPaneIDs: Set<UUID> = []
+    private var paneSearches: [UUID: PaneFileSearchModel] = [:]
     @Published var error: UserFacingError?
     @Published var pendingDrop: PendingDrop?
     @Published var pendingTransfer: PendingTransfer?
@@ -158,6 +168,34 @@ final class WorkspaceStore: ObservableObject {
     }
 
     var activePane: PaneState? { pane(id: state.activePaneID) }
+    var isActivePaneSearching: Bool { isPaneSearching(state.activePaneID) }
+
+    func isPaneSearching(_ id: UUID) -> Bool { searchingPaneIDs.contains(id) }
+
+    func visiblePaneSearch(_ id: UUID) -> PaneFileSearchModel? {
+        isPaneSearching(id) ? paneSearches[id] : nil
+    }
+
+    func openPaneSearch(_ id: UUID) {
+        guard let pane = pane(id: id), !isPaneSearching(id) else { return }
+        let search = paneSearches[id] ?? PaneFileSearchModel()
+        search.onIdle = { [weak self] in
+            guard let self, !self.isPaneSearching(id) else { return }
+            self.paneSearches[id] = nil
+        }
+        paneSearches[id] = search
+        search.show(PaneFileSearchOrigin(pane))
+        searchingPaneIDs.insert(id)
+        activate(id)
+        reloadQuickLookForActivePane()
+    }
+
+    func closePaneSearch(_ id: UUID) {
+        guard isPaneSearching(id) else { return }
+        searchingPaneIDs.remove(id)
+        paneSearches[id]?.close()
+        if paneSearches[id]?.isIdle == true { paneSearches[id] = nil }
+    }
     var canAddPane: Bool { state.panes.count < 4 }
     var canClosePane: Bool { state.panes.count > 1 }
 
@@ -424,7 +462,7 @@ final class WorkspaceStore: ObservableObject {
     func setSelection(_ urls: Set<URL>, in paneID: UUID, propagateLinks: Bool = true) {
         updatePane(id: paneID) { $0.selectedURLs = urls }
         if paneID == state.activePaneID {
-            QuickLookPresenter.shared.reloadSelection(urls.sorted { $0.path < $1.path })
+            reloadQuickLookForActivePane()
         }
         if propagateLinks { propagateSelection(from: paneID, names: Set(urls.map(\.lastPathComponent))) }
     }
@@ -523,8 +561,8 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func prepareDrop(sourcePaneID: UUID?, targetPaneID: UUID, urls: [URL]) {
-        guard let target = pane(id: targetPaneID), !urls.isEmpty else { return }
-        if let sourcePaneID, pane(id: sourcePaneID) == nil { return }
+        guard !isPaneSearching(targetPaneID), let target = pane(id: targetPaneID), !urls.isEmpty else { return }
+        if let sourcePaneID, pane(id: sourcePaneID) == nil || isPaneSearching(sourcePaneID) { return }
         prepareDrop(
             sourcePaneID: sourcePaneID,
             targetPaneID: targetPaneID,
@@ -538,8 +576,8 @@ final class WorkspaceStore: ObservableObject {
     /// history and security-scoped access.
     func prepareDrop(sourcePaneID: UUID?, targetPaneID: UUID,
                      targetDirectoryURL: URL, urls: [URL], intent: FinderDropIntent? = nil) {
-        guard let target = pane(id: targetPaneID), !urls.isEmpty else { return }
-        if let sourcePaneID, pane(id: sourcePaneID) == nil { return }
+        guard !isPaneSearching(targetPaneID), let target = pane(id: targetPaneID), !urls.isEmpty else { return }
+        if let sourcePaneID, pane(id: sourcePaneID) == nil || isPaneSearching(sourcePaneID) { return }
         prepareDrop(
             sourcePaneID: sourcePaneID,
             targetPaneID: targetPaneID,
@@ -555,15 +593,16 @@ final class WorkspaceStore: ObservableObject {
     /// the operation's UI owner while the actual destination URL/bookmark are
     /// carried independently.
     func prepareSidebarDrop(sourcePaneID: UUID?, targetDirectoryURL: URL,
-                            targetAccessBookmark: Data?, urls: [URL]) {
+                            targetAccessBookmark: Data?, urls: [URL], intent: FinderDropIntent? = nil) {
         guard !urls.isEmpty else { return }
-        if let sourcePaneID, pane(id: sourcePaneID) == nil { return }
+        if let sourcePaneID, pane(id: sourcePaneID) == nil || isPaneSearching(sourcePaneID) { return }
         prepareDrop(
             sourcePaneID: sourcePaneID,
             targetPaneID: state.activePaneID,
             targetDirectoryURL: targetDirectoryURL,
             targetAccessBookmark: targetAccessBookmark,
-            urls: urls
+            urls: urls,
+            intent: intent
         )
     }
 
@@ -738,6 +777,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func prepareExplicitTransfer(kind: FileOperationKind) {
+        guard !isActivePaneSearching else { return }
         guard let source = activePane, !source.selectedURLs.isEmpty else {
             error = UserFacingError(title: L10n.tr("項目が選択されていません"), message: L10n.tr("アクティブペインでコピーまたは移動する項目を選択してください。"))
             return
@@ -764,7 +804,7 @@ final class WorkspaceStore: ObservableObject {
     }
 
     func confirmExplicitTransfer(to paneID: UUID) {
-        guard let transfer = pendingTransfer,
+        guard let transfer = pendingTransfer, !isPaneSearching(transfer.sourcePaneID),
               let destination = transfer.destinations.first(where: { $0.paneID == paneID }) else { return }
         pendingTransfer = nil
         enqueue(transfer, destination: destination)
@@ -794,6 +834,7 @@ final class WorkspaceStore: ObservableObject {
         linkEventTokens.removeAll()
         linkTasks.forEach { $0.cancel() }
         linkTasks.removeAll()
+        for paneID in searchingPaneIDs { closePaneSearch(paneID) }
         state = restored
         recentlyClosedPane = nil
         reloadQuickLookForActivePane()
@@ -969,7 +1010,7 @@ final class WorkspaceStore: ObservableObject {
 
     private func reloadQuickLookForActivePane() {
         QuickLookPresenter.shared.reloadSelection(
-            (activePane?.selectedURLs ?? []).sorted { $0.path < $1.path }
+            isActivePaneSearching ? [] : (activePane?.selectedURLs ?? []).sorted { $0.path < $1.path }
         )
     }
 }

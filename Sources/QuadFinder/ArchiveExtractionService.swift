@@ -165,8 +165,8 @@ enum ArchiveFilePlacement {
 }
 
 extension WorkspaceStore {
-    func openFile(_ url: URL, bookmark: Data?, paneID: UUID) {
-        if ArchiveExtractionService.supports(url),
+    func openFile(_ url: URL, bookmark: Data?, paneID: UUID, extractsArchives: Bool = true) {
+        if extractsArchives, ArchiveExtractionService.supports(url),
            (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) != true {
             Task { await extractArchive(url, bookmark: bookmark, paneID: paneID) }
         } else {

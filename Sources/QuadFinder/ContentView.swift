@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     let transferPlanWindows: TransferPlanWindows
+    let diskUsageWindows: DiskUsageWindows
     @EnvironmentObject private var workspace: WorkspaceStore
     @State private var showsPaneSets = false
     @State private var showsPaneLinks = false
@@ -29,6 +30,8 @@ struct ContentView: View {
                         } else {
                             workspace.openFile(recent.url, bookmark: recent.bookmark, paneID: workspace.state.activePaneID)
                         }
+                    }, openDiskUsage: { device in
+                        diskUsageWindows.present(device, workspace: workspace)
                     })
                     .frame(width: sidebarStore.width)
                     SidebarResizeHandle(store: sidebarStore)

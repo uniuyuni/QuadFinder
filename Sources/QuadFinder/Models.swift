@@ -74,8 +74,17 @@ struct FileSortDescriptor: Codable, Equatable, Sendable {
         }
     }
 
+    /// Names and their sort keys are built once per call, not per comparison;
+    /// the order is still exactly `localizedStandardCompare`'s (see `PaneSearchSortKey`).
     func sorted(_ items: [FileItem]) -> [FileItem] {
-        items.sorted { lhs, rhs in
+        let names = items.map(\.name)
+        let keys = names.map(PaneSearchSortKey.init)
+        func byName(_ a: Int, _ b: Int) -> ComparisonResult { PaneSearchSortKey.compare(names[a], keys[a], names[b], keys[b]) }
+        func byValue<T: Comparable>(_ lhs: T, _ rhs: T, _ a: Int, _ b: Int) -> ComparisonResult {
+            lhs == rhs ? byName(a, b) : (lhs < rhs ? .orderedAscending : .orderedDescending)
+        }
+        let order = items.indices.sorted { a, b in
+            let lhs = items[a], rhs = items[b]
             if foldersFirst {
                 let lhsIsFolder = lhs.isDirectory && !lhs.isPackage
                 let rhsIsFolder = rhs.isDirectory && !rhs.isPackage
@@ -83,15 +92,16 @@ struct FileSortDescriptor: Codable, Equatable, Sendable {
             }
             let order: ComparisonResult
             switch field {
-            case .name: order = lhs.name.localizedStandardCompare(rhs.name)
-            case .size: order = (lhs.size ?? -1) == (rhs.size ?? -1) ? lhs.name.localizedStandardCompare(rhs.name) : ((lhs.size ?? -1) < (rhs.size ?? -1) ? .orderedAscending : .orderedDescending)
-            case .modificationDate: order = (lhs.modificationDate ?? .distantPast) == (rhs.modificationDate ?? .distantPast) ? lhs.name.localizedStandardCompare(rhs.name) : ((lhs.modificationDate ?? .distantPast) < (rhs.modificationDate ?? .distantPast) ? .orderedAscending : .orderedDescending)
+            case .name: order = byName(a, b)
+            case .size: order = byValue(lhs.size ?? -1, rhs.size ?? -1, a, b)
+            case .modificationDate: order = byValue(lhs.modificationDate ?? .distantPast, rhs.modificationDate ?? .distantPast, a, b)
             case .cloud:
                 let statusOrder = (lhs.cloudDownloadStatus ?? "").localizedStandardCompare(rhs.cloudDownloadStatus ?? "")
-                order = statusOrder == .orderedSame ? lhs.name.localizedStandardCompare(rhs.name) : statusOrder
+                order = statusOrder == .orderedSame ? byName(a, b) : statusOrder
             }
             return ascending ? order == .orderedAscending : order == .orderedDescending
         }
+        return order.map { items[$0] }
     }
 
     private enum CodingKeys: String, CodingKey { case field, ascending, foldersFirst }

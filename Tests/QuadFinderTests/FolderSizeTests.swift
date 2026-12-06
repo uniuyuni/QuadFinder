@@ -1,9 +1,68 @@
 import Foundation
+import Darwin
 import Testing
 @testable import QuadFinder
 
 @Suite("Folder size calculation")
 struct FolderSizeTests {
+    @Test @MainActor func getInfoTotalsFilesAndDeepFolderContentsOnlyOnce() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("folder", isDirectory: true)
+        let nested = folder.appendingPathComponent("Example.app/Contents", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        let deepFile = nested.appendingPathComponent("payload")
+        let looseFile = root.appendingPathComponent("loose.txt")
+        try Data(repeating: 1, count: 100).write(to: deepFile)
+        try Data(repeating: 2, count: 25).write(to: folder.appendingPathComponent(".hidden"))
+        try Data(repeating: 3, count: 60).write(to: looseFile)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("link"), withDestinationURL: root)
+
+        let model = GetInfoModel()
+        model.load(urls: [deepFile, looseFile, folder, nested])
+        await model.waitForLoad()
+        #expect(model.items.count == 4)
+        #expect(model.items.filter(\.isDirectory).allSatisfy { $0.size == nil })
+        model.calculateFolderSize()
+        await model.waitForFolderSize()
+        #expect(model.folderSize?.logicalBytes == 185)
+        #expect(model.folderSize?.errorCount == 0)
+        #expect(model.individualFolderSizes[folder]?.logicalBytes == 125)
+        #expect(model.individualFolderSizes[nested]?.logicalBytes == 100)
+
+        try Data(repeating: 4, count: 107).write(to: deepFile)
+        model.calculateFolderSize()
+        await model.waitForFolderSize()
+        #expect(model.folderSize?.logicalBytes == 192)
+        #expect(model.individualFolderSizes[folder]?.logicalBytes == 132)
+        #expect(model.individualFolderSizes[nested]?.logicalBytes == 107)
+    }
+
+    @Test func missingRootIsReportedAsAReadErrorRatherThanZeroBytes() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let result = try await FolderSizeCalculator().calculate(urls: [root], useCache: false)
+        #expect(result.logicalBytes == 0)
+        #expect(result.errorCount == 1)
+    }
+
+    @Test(.enabled(if: geteuid() != 0))
+    func unreadableSubfolderReportsPartialTotal() async throws {
+        let manager = FileManager.default
+        let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let blocked = root.appendingPathComponent("blocked", isDirectory: true)
+        try manager.createDirectory(at: blocked, withIntermediateDirectories: true)
+        defer {
+            try? manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: blocked.path)
+            try? manager.removeItem(at: root)
+        }
+        try Data(repeating: 1, count: 100).write(to: blocked.appendingPathComponent("omitted"))
+        try Data(repeating: 2, count: 60).write(to: root.appendingPathComponent("readable"))
+        try manager.setAttributes([.posixPermissions: 0], ofItemAtPath: blocked.path)
+        let result = try await FolderSizeCalculator().calculate(urls: [root], useCache: false)
+        #expect(result.logicalBytes == 60)
+        #expect(result.errorCount == 1)
+    }
+
     @Test func nestedFilesCountLogicalBytesWithoutFollowingSymlink() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

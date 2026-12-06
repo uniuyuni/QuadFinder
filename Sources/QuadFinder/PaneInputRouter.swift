@@ -2,6 +2,10 @@ import AppKit
 import SwiftUI
 
 enum PaneInputRoutingPolicy {
+    static func allowsFileCommands(isActivePane: Bool, isShowingSearch: Bool) -> Bool {
+        isActivePane && !isShowingSearch
+    }
+
     static func keyboardTransferKind(characters: String?, isActivePane: Bool, isTextEditing: Bool) -> FileOperationKind? {
         guard isActivePane, !isTextEditing else { return nil }
         switch characters?.unicodeScalars.first?.value {
@@ -63,6 +67,7 @@ enum PaneMenuCommand: Sendable {
 /// recognition remain the sole owners of mouse input.
 struct PaneInputRouter: NSViewRepresentable {
     let isActivePane: () -> Bool
+    let isShowingSearch: () -> Bool
     let activate: () -> Void
     let toggleQuickLook: () -> Void
     let selectAllVisible: () -> Void
@@ -88,6 +93,7 @@ struct PaneInputRouter: NSViewRepresentable {
 
     private func updateCoordinator(_ coordinator: Coordinator) {
         coordinator.isActivePane = isActivePane
+        coordinator.isShowingSearch = isShowingSearch
         coordinator.activate = activate
         coordinator.toggleQuickLook = toggleQuickLook
         coordinator.selectAllVisible = selectAllVisible
@@ -104,6 +110,7 @@ struct PaneInputRouter: NSViewRepresentable {
         weak var view: NSView?
         var monitor: Any?
         var isActivePane: () -> Bool = { false }
+        var isShowingSearch: () -> Bool = { false }
         var activate: () -> Void = {}
         var toggleQuickLook: () -> Void = {}
         var selectAllVisible: () -> Void = {}
@@ -123,7 +130,7 @@ struct PaneInputRouter: NSViewRepresentable {
                 MainActor.assumeIsolated {
                     guard let self,
                           PaneInputRoutingPolicy.shouldSelectAllInPane(
-                            isActivePane: self.isActivePane(), firstResponderHandledAction: false
+                            isActivePane: self.allowsFileCommands, firstResponderHandledAction: false
                           ) else { return }
                     self.selectAllVisible()
                 }
@@ -135,6 +142,10 @@ struct PaneInputRouter: NSViewRepresentable {
             monitor = nil
             if let selectAllObserver { NotificationCenter.default.removeObserver(selectAllObserver) }
             selectAllObserver = nil
+        }
+
+        private var allowsFileCommands: Bool {
+            PaneInputRoutingPolicy.allowsFileCommands(isActivePane: isActivePane(), isShowingSearch: isShowingSearch())
         }
 
         private func observe(_ event: NSEvent) -> Bool {
@@ -155,7 +166,7 @@ struct PaneInputRouter: NSViewRepresentable {
                 let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
                 let responder = window.firstResponder
                 let isTextEditing = AppCommandRouting.isTextInput(responder)
-                let active = isActivePane()
+                let active = allowsFileCommands
                 let isFileBrowser = responder is NativeFileNSTableView
                     || responder is NativeFileNSOutlineView
                     || responder is NativeFileNSCollectionView

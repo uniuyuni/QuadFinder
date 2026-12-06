@@ -177,6 +177,7 @@ extension WorkspaceStore {
     }
 
     func prepareTrash(urls: [URL], paneID: UUID) {
+        guard !isPaneSearching(paneID) else { return }
         if pane(id: paneID) != nil { activate(paneID) }
         trashImmediately(urls, accessBookmark: pane(id: paneID)?.accessBookmark)
     }
@@ -327,12 +328,12 @@ struct FolderSizeCalculator: Sendable {
         let elapsed: @Sendable () -> Duration
         if let elapsedTime { elapsed = elapsedTime }
         else { elapsed = { clock.now - startedAt } }
-        let cacheKey = urls.map { url in
+        let cacheKey: [RootStamp] = useCache ? urls.map { url in
             let values = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
             return RootStamp(path: url.standardizedFileURL.path,
                              modificationDate: values?.contentModificationDate,
                              fileSize: values?.fileSize)
-        }
+        } : []
         if useCache, let cached = await Self.cache.value(for: cacheKey, now: clock.now) {
             try Task.checkCancellation()
             await progress(.init(itemCount: cached.itemCount,
@@ -358,32 +359,51 @@ struct FolderSizeCalculator: Sendable {
         await reportProgressIfNeeded(path: lastPath, force: true)
 
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-        for root in urls {
+        let rootKeys = Set(keys + [.isDirectoryKey])
+        let fileKeys = Set(keys)
+
+        func countFile(_ values: URLResourceValues) {
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { return }
+            if let size = values.fileSize {
+                result.logicalBytes = safeAdd(result.logicalBytes, Int64(size))
+            } else {
+                result.errorCount += 1
+            }
+        }
+
+        for url in urls {
             try Task.checkCancellation()
-            let rootValues = try? root.resourceValues(forKeys: Set(keys + [.isDirectoryKey]))
-            if rootValues?.isDirectory != true {
-                if rootValues?.isSymbolicLink != true {
-                    result.logicalBytes = safeAdd(result.logicalBytes, Int64(rootValues?.fileSize ?? 0))
-                }
+            // A selected URL may still carry resource values cached by the browser.
+            let root = URL(fileURLWithPath: url.path)
+            let rootValues: URLResourceValues
+            do {
+                rootValues = try root.resourceValues(forKeys: rootKeys)
+            } catch {
+                result.errorCount += 1
+                continue
+            }
+            if rootValues.isDirectory != true || rootValues.isSymbolicLink == true {
+                countFile(rootValues)
                 result.itemCount += 1
                 await reportProgressIfNeeded(path: root.path)
                 continue
             }
+            let errorsBeforeEnumeration = result.errorCount
             guard let enumerator = FileManager.default.enumerator(
                 at: root, includingPropertiesForKeys: keys,
-                options: [], errorHandler: { _, _ in true }
-            ) else { result.errorCount += 1; continue }
+                options: [], errorHandler: { _, _ in
+                    result.errorCount += 1
+                    return true
+                }
+            ) else {
+                if result.errorCount == errorsBeforeEnumeration { result.errorCount += 1 }
+                continue
+            }
             while let child = enumerator.nextObject() as? URL {
                 try Task.checkCancellation()
                 do {
-                    let values = try child.resourceValues(forKeys: Set(keys))
-                    if values.isSymbolicLink == true {
-                        // FileManager's directory enumerator does not follow
-                        // directory symlinks. Calling skipDescendants here can
-                        // skip an unrelated pending sibling depending on order.
-                    } else if values.isRegularFile == true {
-                        result.logicalBytes = safeAdd(result.logicalBytes, Int64(values.fileSize ?? 0))
-                    }
+                    // FileManager's directory enumerator does not follow directory symlinks.
+                    countFile(try child.resourceValues(forKeys: fileKeys))
                     result.itemCount += 1
                     await reportProgressIfNeeded(path: child.path)
                 } catch { result.errorCount += 1 }
@@ -391,7 +411,7 @@ struct FolderSizeCalculator: Sendable {
         }
         await reportProgressIfNeeded(path: lastPath, force: true)
         try Task.checkCancellation()
-        if useCache { await Self.cache.insert(result, for: cacheKey, now: clock.now) }
+        if useCache, result.errorCount == 0 { await Self.cache.insert(result, for: cacheKey, now: clock.now) }
         return result
     }
 
@@ -407,6 +427,7 @@ final class GetInfoModel: ObservableObject, Identifiable {
     @Published private(set) var items: [FinderItemInfo] = []
     @Published private(set) var errorMessage: String?
     @Published private(set) var folderSize: FolderSizeResult?
+    @Published private(set) var individualFolderSizes: [URL: FolderSizeResult] = [:]
     @Published private(set) var folderSizeProgress: FolderSizeProgress?
     @Published private(set) var isCalculatingSize = false
     private var sizeTask: Task<Void, Never>?
@@ -415,14 +436,18 @@ final class GetInfoModel: ObservableObject, Identifiable {
     private var bookmark: Data?
 
     func load(urls: [URL], bookmark: Data? = nil) {
+        cancelFolderSize()
+        loadTask?.cancel()
         loadedURLs = urls
         self.bookmark = bookmark
         folderSize = nil
-        guard !urls.isEmpty else { items = []; errorMessage = nil; return }
-        loadTask?.cancel()
+        individualFolderSizes = [:]
+        items = []
+        errorMessage = nil
+        guard !urls.isEmpty else { return }
         loadTask = Task {
             do {
-                items = try await Task.detached(priority: .userInitiated) {
+                let loadedItems = try await Task.detached(priority: .userInitiated) {
                     var scope = SecurityScopeSession()
                     try scope.add(bookmark: bookmark, requestedURLs: urls)
                     defer { scope.stop() }
@@ -435,15 +460,19 @@ final class GetInfoModel: ObservableObject, Identifiable {
                             .map { String(format: "%03o", $0.intValue) } ?? "—"
                         return FinderItemInfo(
                             url: url, isDirectory: values.isDirectory == true,
-                            size: values.fileSize.map(Int64.init), created: values.creationDate,
+                            size: values.isDirectory == true ? nil : values.fileSize.map(Int64.init), created: values.creationDate,
                             modified: values.contentModificationDate,
                             kind: values.localizedTypeDescription ?? L10n.tr("不明"), permissions: permissions,
                             tagColors: FinderTagColor.read(from: url)
                         )
                     }
                 }.value
+                guard !Task.isCancelled else { return }
+                items = loadedItems
                 errorMessage = nil
-            } catch { errorMessage = error.localizedDescription }
+            } catch {
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
+            }
         }
     }
 
@@ -461,32 +490,56 @@ final class GetInfoModel: ObservableObject, Identifiable {
     }
 
     func waitForLoad() async { await loadTask?.value }
+    func waitForFolderSize() async { await sizeTask?.value }
 
     func calculateFolderSize() {
+        guard !items.isEmpty, !isCalculatingSize else { return }
+        let urls = PaneSelectionPolicy.recursiveOperationRoots(items.map(\.url))
         let folders = items.filter(\.isDirectory).map(\.url)
-        guard !folders.isEmpty, !isCalculatingSize else { return }
         isCalculatingSize = true
-        folderSizeProgress = .init(itemCount: 0, currentPath: folders[0].path)
+        folderSize = nil
+        individualFolderSizes = [:]
+        folderSizeProgress = .init(itemCount: 0, currentPath: urls.first?.path ?? "")
         let bookmark = self.bookmark
         sizeTask = Task {
             do {
                 var scope = SecurityScopeSession()
-                try scope.add(bookmark: bookmark, requestedURLs: folders)
+                try scope.add(bookmark: bookmark, requestedURLs: urls)
                 defer { scope.stop() }
-                let result = try await FolderSizeCalculator().calculate(urls: folders, progress: { value in
-                    await MainActor.run { self.folderSizeProgress = value }
+                let result = try await FolderSizeCalculator().calculate(urls: urls, useCache: false, progress: { value in
+                    await MainActor.run {
+                        if !Task.isCancelled { self.folderSizeProgress = value }
+                    }
                 })
+                try Task.checkCancellation()
+                var sizes: [URL: FolderSizeResult] = [:]
+                for folder in folders {
+                    try Task.checkCancellation()
+                    if urls.count == 1, urls[0].standardizedFileURL == folder.standardizedFileURL {
+                        sizes[folder] = result
+                    } else {
+                        sizes[folder] = try await FolderSizeCalculator().calculate(urls: [folder], useCache: false)
+                    }
+                }
+                try Task.checkCancellation()
+                individualFolderSizes = sizes
                 folderSize = result
             } catch is CancellationError {
                 // Cancellation deliberately retains no misleading partial total.
-            } catch { errorMessage = error.localizedDescription }
-            isCalculatingSize = false
+            } catch {
+                if !Task.isCancelled { errorMessage = error.localizedDescription }
+            }
+            if !Task.isCancelled {
+                isCalculatingSize = false
+                sizeTask = nil
+            }
         }
     }
 
     func cancelFolderSize() {
         sizeTask?.cancel()
         sizeTask = nil
+        folderSizeProgress = nil
         isCalculatingSize = false
     }
 
@@ -526,17 +579,21 @@ struct GetInfoSheet: View {
                 Text(error).foregroundStyle(.red)
                 Button(L10n.tr("フォルダを選択して許可…")) { model.authorizeAndRetry() }
             }
-            if model.items.contains(where: \.isDirectory) {
+            if model.items.count > 1 || model.items.contains(where: \.isDirectory) {
                 HStack {
                     if model.isCalculatingSize {
-                        ProgressView().controlSize(.small).accessibilityLabel(L10n.tr("フォルダサイズを計算中"))
+                        ProgressView().controlSize(.small).accessibilityLabel(L10n.tr("選択項目の合計サイズを計算中"))
                         Text(L10n.format("%lld項目を計算中…", Int64(model.folderSizeProgress?.itemCount ?? 0)))
                         Spacer()
                         Button(L10n.tr("キャンセル")) { model.cancelFolderSize() }
                     } else {
-                        Button(L10n.tr("フォルダサイズを計算")) { model.calculateFolderSize() }
+                        Button(L10n.tr("合計サイズを計算")) { model.calculateFolderSize() }
                         if let size = model.folderSize {
-                            Text(L10n.format("論理サイズ %1$@（%2$lld項目、読取エラー %3$lld）", ByteCountFormatter.string(fromByteCount: size.logicalBytes, countStyle: .file), Int64(size.itemCount), Int64(size.errorCount)))
+                            let bytes = size.logicalBytes.formatted()
+                            Text(size.errorCount == 0
+                                ? L10n.format("合計 %1$@ バイト（%2$lld項目）", bytes, Int64(size.itemCount))
+                                : L10n.format("確認できた分の合計 %1$@ バイト（%2$lld項目、読取エラー %3$lld）",
+                                              bytes, Int64(size.itemCount), Int64(size.errorCount)))
                                 .foregroundStyle(size.errorCount == 0 ? Color.secondary : Color.orange)
                                 .help(L10n.tr("ファイル内容の論理サイズです。APFSの共有ブロックや圧縮を反映したディスク使用量ではありません。"))
                         }
@@ -561,7 +618,7 @@ struct GetInfoSheet: View {
                                 .frame(height: 28)
                         }
                         infoRow("種類", item.kind)
-                        infoRow("サイズ", item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—")
+                        infoRow("サイズ", sizeDescription(for: item))
                         infoRow("アクセス権", item.permissions)
                         infoRow("作成日時", item.created?.formatted(date: .numeric, time: .standard) ?? "—")
                         infoRow("変更日時", item.modified?.formatted(date: .numeric, time: .standard) ?? "—")
@@ -593,6 +650,16 @@ struct GetInfoSheet: View {
             Text(L10n.tr(label)).foregroundStyle(.secondary)
             Text(value).frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func sizeDescription(for item: FinderItemInfo) -> String {
+        if let result = model.individualFolderSizes[item.url] {
+            let bytes = result.logicalBytes.formatted()
+            return result.errorCount == 0
+                ? L10n.format("%@ バイト", bytes)
+                : L10n.format("確認できた分: %1$@ バイト（読取エラー %2$lld）", bytes, Int64(result.errorCount))
+        }
+        return item.size.map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "—"
     }
 }
 
@@ -873,7 +940,7 @@ enum SidebarDropZone: Equatable, Sendable {
 }
 
 enum SidebarDropResolution: Equatable, Sendable {
-    case transfer(target: URL)
+    case transfer(target: URL, intent: FinderDropIntent? = nil)
     case trash
     case addFavorites(urls: [URL], index: Int)
     case reorderFavorite(id: UUID, index: Int)
@@ -928,33 +995,20 @@ enum SidebarFavoriteDropPlacement {
 
 enum SidebarDraggingPasteboard {
     static let favoriteType = NSPasteboard.PasteboardType(UTType.quadFinderSidebarFavorite.identifier)
-    static let batchType = NSPasteboard.PasteboardType(UTType.quadFinderPaneBatch.identifier)
+    static let batchType = NativeFileDragPasteboard.batchType
 
     static func contents() -> (urls: [URL], sourcePaneID: UUID?, favoriteID: UUID?) {
         contents(from: NSPasteboard(name: .drag))
     }
 
     static func contents(from pasteboard: NSPasteboard) -> (urls: [URL], sourcePaneID: UUID?, favoriteID: UUID?) {
-        let panePayloads = NativeFileDragPasteboard.payloads(from: pasteboard.pasteboardItems ?? [])
-        let batches = (pasteboard.pasteboardItems ?? []).compactMap { item -> [PaneFileDragPayload]? in
-            guard let data = item.data(forType: batchType),
-                  let batch = try? JSONDecoder().decode(PaneFileDragBatchPayload.self, from: data) else { return nil }
-            return batch.payloads
-        }.flatMap { $0 }
-        let allPanePayloads = panePayloads + batches
-        let urls = Array(Set(NativeFileDragPasteboard.urls(from: pasteboard) + allPanePayloads.map(\.url)))
-            .sorted { $0.path < $1.path }
-        let sourcePaneID: UUID? = {
-            guard let first = allPanePayloads.first?.sourcePaneID,
-                  allPanePayloads.allSatisfy({ $0.sourcePaneID == first }) else { return nil }
-            return first
-        }()
+        let files = NativeFileDragPasteboard.contents(from: pasteboard)
         let favoriteID = (pasteboard.pasteboardItems ?? []).compactMap { item -> UUID? in
             guard let data = item.data(forType: favoriteType),
                   let payload = try? JSONDecoder().decode(SidebarFavoriteDragPayload.self, from: data) else { return nil }
             return payload.id
         }.first
-        return (urls, sourcePaneID, favoriteID)
+        return (files.urls, files.sourcePaneID, favoriteID)
     }
 }
 
@@ -980,7 +1034,7 @@ private struct SidebarDropDelegate: DropDelegate {
         guard resolution != .reject else { return DropProposal(operation: .cancel) }
         switch resolution {
         case .trash: return DropProposal(operation: .move)
-        case .transfer(let target):
+        case .transfer(let target, _):
             let modifiers = DropModifierResolver.resolve(current: NSApp.currentEvent?.modifierFlags,
                                                          tracked: DragModifierTracker.shared.trackedFlags)
             let native = FinderDragOperationPolicy.operation(sourceURLs: content.urls,
@@ -1051,6 +1105,7 @@ final class SidebarDropNSView: NSView, NSDraggingSource {
     var favoriteDragID: UUID?
     var favoriteDragName: String?
     var favoriteIndex: Int?
+    private var fileDrop = NativeFileDropSession()
     var favoriteClicked: (() -> Void)?
 
     override init(frame frameRect: NSRect) {
@@ -1108,23 +1163,31 @@ final class SidebarDropNSView: NSView, NSDraggingSource {
     func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { true }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        operation(for: sender, updateTarget: true)
+        operation(for: sender)
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        operation(for: sender, updateTarget: true)
+        operation(for: sender)
     }
 
-    override func draggingExited(_ sender: (any NSDraggingInfo)?) { targeted?(false) }
-
-    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
-        operation(for: sender, updateTarget: false) != []
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        fileDrop = NativeFileDropSession()
+        targeted?(false)
     }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { true }
 
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         let content = SidebarDraggingPasteboard.contents(from: sender.draggingPasteboard)
-        let resolution = resolution(for: sender, content: content)
+        var resolution = resolution(for: sender, content: content)
+        let accepted = fileDrop.accept(sequence: sender.draggingSequenceNumber, urls: content.urls)
         targeted?(false)
+        if case .transfer(let target, _) = resolution {
+            guard let accepted, FileURLIdentity.isSame(target, accepted.targetDirectory) else { return false }
+            resolution = .transfer(target: target, intent: accepted.intent)
+        } else if accepted != nil {
+            return false
+        }
         guard resolution != .reject else { return false }
         perform?(resolution, content.urls, content.sourcePaneID, targetBookmark)
         return true
@@ -1132,24 +1195,22 @@ final class SidebarDropNSView: NSView, NSDraggingSource {
 
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) { targeted?(false) }
 
-    private func operation(for sender: any NSDraggingInfo, updateTarget: Bool) -> NSDragOperation {
+    private func operation(for sender: any NSDraggingInfo) -> NSDragOperation {
         let content = SidebarDraggingPasteboard.contents(from: sender.draggingPasteboard)
         let resolution = resolution(for: sender, content: content)
-        if updateTarget { targeted?(resolution != .reject) }
+        let operation: NSDragOperation
         switch resolution {
-        case .trash:
-            return .move
-        case .transfer(let target):
-            let flags = DropModifierResolver.resolve(current: NSApp.currentEvent?.modifierFlags,
-                                                     tracked: DragModifierTracker.shared.trackedFlags)
-            return FinderDragOperationPolicy.operation(sourceURLs: content.urls,
-                                                        targetDirectory: target,
-                                                        modifiers: flags)
-        case .addFavorites, .reorderFavorite:
-            return .move
+        case .transfer(let target, _):
+            operation = fileDrop.propose(sender, urls: content.urls, target: target)
+        case .trash, .addFavorites, .reorderFavorite:
+            fileDrop = NativeFileDropSession()
+            operation = .move
         case .reject:
-            return []
+            fileDrop = NativeFileDropSession()
+            operation = []
         }
+        targeted?(!operation.isEmpty)
+        return operation
     }
 
     private func resolution(
@@ -1234,6 +1295,7 @@ struct NativeSidebarFavoritesView: NSViewRepresentable {
         weak var table: SidebarFavoritesTableView?
         private var suppressSelection = false
         private var selectedFavoriteID: UUID?
+        private var fileDrop = NativeFileDropSession()
 
         init(parent: NativeSidebarFavoritesView) { self.parent = parent }
 
@@ -1285,6 +1347,7 @@ struct NativeSidebarFavoritesView: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo,
                        proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+            fileDrop = NativeFileDropSession()
             let content = SidebarDraggingPasteboard.contents(from: info.draggingPasteboard)
             if content.favoriteID != nil {
                 tableView.setDropRow(nativeInsertionRow(info: info, table: tableView), dropOperation: .above)
@@ -1306,11 +1369,7 @@ struct NativeSidebarFavoritesView: NSViewRepresentable {
                 tableView.setDropRow(pointerRow, dropOperation: .on)
                 let favorite = parent.store.favorites[pointerRow]
                 if favorite.name == "ゴミ箱" { return .move }
-                let flags = DropModifierResolver.resolve(current: NSApp.currentEvent?.modifierFlags,
-                                                         tracked: DragModifierTracker.shared.trackedFlags)
-                return FinderDragOperationPolicy.operation(sourceURLs: content.urls,
-                                                            targetDirectory: favorite.url,
-                                                            modifiers: flags)
+                return fileDrop.propose(info, urls: content.urls, target: favorite.url)
             } else {
                 guard content.urls.allSatisfy(Self.isDirectory) else { return [] }
                 let insertion = point.y < 0 ? tableView.numberOfRows : 0
@@ -1322,16 +1381,24 @@ struct NativeSidebarFavoritesView: NSViewRepresentable {
         func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo,
                        row: Int, dropOperation operation: NSTableView.DropOperation) -> Bool {
             let content = SidebarDraggingPasteboard.contents(from: info.draggingPasteboard)
+            let accepted = fileDrop.accept(sequence: info.draggingSequenceNumber, urls: content.urls)
             let resolution: SidebarDropResolution
             if let id = content.favoriteID {
+                guard accepted == nil else { return false }
                 resolution = .reorderFavorite(id: id, index: min(max(row, 0), parent.store.favorites.count))
             } else if operation == .above {
-                guard !content.urls.isEmpty, content.urls.allSatisfy(Self.isDirectory) else { return false }
+                guard accepted == nil, !content.urls.isEmpty, content.urls.allSatisfy(Self.isDirectory) else { return false }
                 resolution = .addFavorites(urls: content.urls, index: min(max(row, 0), parent.store.favorites.count))
             } else {
                 guard parent.store.favorites.indices.contains(row), !content.urls.isEmpty else { return false }
                 let favorite = parent.store.favorites[row]
-                resolution = favorite.name == "ゴミ箱" ? .trash : .transfer(target: favorite.url)
+                if favorite.name == "ゴミ箱" {
+                    guard accepted == nil else { return false }
+                    resolution = .trash
+                } else {
+                    guard let accepted, FileURLIdentity.isSame(favorite.url, accepted.targetDirectory) else { return false }
+                    resolution = .transfer(target: favorite.url, intent: accepted.intent)
+                }
             }
             let bookmark: Data? = {
                 guard operation == .on, parent.store.favorites.indices.contains(row) else { return nil }
@@ -1642,6 +1709,7 @@ struct PersistentFinderSidebarView: View {
     @ObservedObject var store: SidebarStore
     let navigate: (SidebarFavorite) -> Void
     let openRecent: (SidebarRecentItem) -> Void
+    let openDiskUsage: (SidebarLocation) -> Void
     @State private var targetedZone: SidebarDropZone?
 
     private var fileDropTypes: [String] {
@@ -1696,7 +1764,12 @@ struct PersistentFinderSidebarView: View {
                 .help(L10n.format("%@を取り出す", device.name)).accessibilityLabel(L10n.format("%@を取り出す", device.name))
             }
         }
-        .contextMenu { if device.isEjectable { Button(L10n.tr("取り出す")) { eject(device) }.disabled(store.ejectingDeviceIDs.contains(device.id)) } }
+        .contextMenu {
+            Button(L10n.tr("ディスク使用量を表示")) { openDiskUsage(device) }
+            if device.isEjectable {
+                Button(L10n.tr("取り出す")) { eject(device) }.disabled(store.ejectingDeviceIDs.contains(device.id))
+            }
+        }
         .background(rowHighlight(for: .directory(device.url)))
         .overlay {
             SidebarNativeDropTarget(zone: .directory(device.url), targetBookmark: nil,
@@ -1756,11 +1829,11 @@ struct PersistentFinderSidebarView: View {
     private func performDrop(_ resolution: SidebarDropResolution, urls: [URL],
                              sourcePaneID: UUID?, targetBookmark: Data?) {
         switch resolution {
-        case .transfer(let target):
+        case .transfer(let target, let intent):
             workspace.prepareSidebarDrop(sourcePaneID: sourcePaneID,
                                          targetDirectoryURL: target,
                                          targetAccessBookmark: targetBookmark,
-                                         urls: urls)
+                                         urls: urls, intent: intent)
         case .trash:
             let sourceBookmark = sourcePaneID.flatMap { workspace.pane(id: $0)?.accessBookmark }
             workspace.trashImmediately(urls, accessBookmark: sourceBookmark)

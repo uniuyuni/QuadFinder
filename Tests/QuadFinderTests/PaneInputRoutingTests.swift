@@ -4,6 +4,12 @@ import Testing
 
 @Suite("Pane input routing")
 struct PaneInputRoutingTests {
+    @Test func searchBlocksFileCommandsInTheActivePane() {
+        #expect(PaneInputRoutingPolicy.allowsFileCommands(isActivePane: true, isShowingSearch: false))
+        #expect(!PaneInputRoutingPolicy.allowsFileCommands(isActivePane: true, isShowingSearch: true))
+        #expect(!PaneInputRoutingPolicy.allowsFileCommands(isActivePane: false, isShowingSearch: false))
+    }
+
     @Test func finderKeysDistinguishOpeningRenamingAndOrdinaryNavigation() {
         let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
         #expect(PaneInputRoutingPolicy.finderKeyAction(characters: down, modifiers: .command) == .open)

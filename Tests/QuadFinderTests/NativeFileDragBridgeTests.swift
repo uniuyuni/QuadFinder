@@ -36,27 +36,16 @@ struct NativeFileDragBridgeTests {
         let provider = PaneDragItemProvider.makeBatch(payloads)
         #expect(provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier))
         let data: Data = try await withCheckedThrowingContinuation { continuation in
-            Self.readBatch(from: provider, continuation: continuation)
+            readPaneBatch(from: provider, continuation: continuation)
         }
         let decoded = try JSONDecoder().decode(PaneFileDragBatchPayload.self, from: data)
         #expect(decoded.payloads.map(\.url) == payloads.map(\.url))
     }
 
-    private nonisolated static func readBatch(from provider: NSItemProvider,
-                                               continuation: CheckedContinuation<Data, any Error>) {
-        provider.loadDataRepresentation(forTypeIdentifier: UTType.quadFinderPaneBatch.identifier) { data, error in
-            if let data { continuation.resume(returning: data) }
-            else { continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
-        }
-    }
 
-    @Test func operationMasksRespectContextAndLinkModifier() {
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: false, modifiers: []) == [.copy, .move, .link, .delete])
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: true, modifiers: []) == [.copy, .move, .link])
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: true, modifiers: [.option]) == .copy)
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: true, modifiers: [.command]) == .move)
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: false, modifiers: [.command, .option]) == .link)
-        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: true, modifiers: [.command, .option]) == .link)
+    @Test func operationMasksAdvertiseSupportedOperationsForTheWholeDrag() {
+        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: false) == [.copy, .move, .link, .delete])
+        #expect(NativeFileDragOperationPolicy.mask(isInsideApplication: true) == [.copy, .move, .link])
     }
 
     @Test func finderDestinationSemanticsMatchVolumeAndModifiers() {
@@ -90,18 +79,41 @@ struct NativeFileDragBridgeTests {
         #expect(!validation.matches(sourceURLs: [URL(fileURLWithPath: "/tmp/other-source")], targetDirectory: target))
     }
 
-    @Test func acceptancePreservesValidatedTargetWhenPointerFallbackChanges() {
+    @Test @MainActor func acceptanceUsesTheLastBadgeForThisSession() {
         let source = URL(fileURLWithPath: "/tmp/source")
-        let validatedTarget = URL(fileURLWithPath: "/tmp/folder-row", isDirectory: true)
-        let pointerFallback = URL(fileURLWithPath: "/tmp/pane-current", isDirectory: true)
-        let validation = NativeValidatedDrop(sourceURLs: [source], targetDirectory: validatedTarget, intent: .move)
+        let target = URL(fileURLWithPath: "/tmp/folder-row", isDirectory: true)
+        var drop = NativeFileDropSession()
+        let allowed: NSDragOperation = [.copy, .move, .link]
 
-        let accepted = NativeDropAcceptance.resolve(
-            validated: validation, sourceURLs: [source], fallbackTarget: pointerFallback, fallbackIntent: .copy
-        )
+        #expect(drop.propose(sequence: 1, urls: [source], target: target,
+                             allowed: allowed, modifiers: [.option]) == .copy)
+        #expect(drop.propose(sequence: 1, urls: [source], target: target,
+                             allowed: allowed, modifiers: [.command, .option]) == .link)
+        let accepted = drop.accept(sequence: 1, urls: [source])
+        #expect(accepted?.targetDirectory == FileURLIdentity.canonical(target))
+        #expect(accepted?.intent == .link)
+        #expect(drop.accept(sequence: 1, urls: [source]) == nil)
 
-        #expect(accepted.targetDirectory == FileURLIdentity.canonical(validatedTarget))
-        #expect(accepted.intent == .move)
+        #expect(drop.propose(sequence: 2, urls: [source], target: target,
+                             allowed: allowed, modifiers: [.command]) == .move)
+        #expect(drop.accept(sequence: 3, urls: [source]) == nil)
     }
 
+    @Test func operationMatchesWhatTheSourceAllows() {
+        #expect(NativeFileDropSession.offeredOperation(.move, allowed: .copy, modifiers: []) == .copy)
+        #expect(NativeFileDropSession.offeredOperation(.move, allowed: .copy, modifiers: [.command]) == [])
+        #expect(NativeFileDropSession.offeredOperation(.link, allowed: .copy, modifiers: [.command, .option]) == [])
+        #expect(NativeFileDropSession.offeredOperation(.copy, allowed: .move, modifiers: []) == [])
+        #expect(NativeFileDropSession.offeredOperation(.copy, allowed: .delete, modifiers: []) == [])
+    }
+}
+
+// File scope keeps the callback free of any actor isolation: NSItemProvider calls it on its own queue.
+private func readPaneBatch(from provider: NSItemProvider, continuation: CheckedContinuation<Data, any Error>) {
+    // An explicit nonisolated type: an inferred @MainActor closure traps when called off the main queue.
+    let handler: @Sendable (Data?, (any Error)?) -> Void = { data, error in
+        if let data { continuation.resume(returning: data) }
+        else { continuation.resume(throwing: error ?? CocoaError(.fileReadUnknown)) }
+    }
+    provider.loadDataRepresentation(forTypeIdentifier: UTType.quadFinderPaneBatch.identifier, completionHandler: handler)
 }

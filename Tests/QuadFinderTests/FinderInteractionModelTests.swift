@@ -222,6 +222,28 @@ struct FinderInteractionModelTests {
         model.cancel()
     }
 
+    /// The pane keeps its sorted list across redraws, and a new listing or order replaces it.
+    @Test @MainActor func sortedItemsFollowTheListingAndTheOrder() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        for name in ["b.txt", "a.txt"] { try Data().write(to: directory.appendingPathComponent(name)) }
+        let model = PaneBrowserModel(paneID: UUID(), fileSystem: FileSystemService(listingCache: DirectoryListingCache()))
+        func load() async throws {
+            model.load(url: directory, showsHiddenFiles: false, bookmark: nil, bypassCache: true)
+            let deadline = ContinuousClock.now + .seconds(2)
+            while model.isLoading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        try await load()
+        let byName = FileSortDescriptor()
+        #expect(model.sortedItems(byName).map(\.name) == ["a.txt", "b.txt"])
+        #expect(model.sortedItems(FileSortDescriptor(field: .name, ascending: false)).map(\.name) == ["b.txt", "a.txt"])
+
+        try Data().write(to: directory.appendingPathComponent("0.txt"))
+        try await load()
+        #expect(model.sortedItems(byName).map(\.name) == ["0.txt", "a.txt", "b.txt"])
+        model.cancel()
+    }
+
     @Test @MainActor func fseventsRouteOnlyToTheAffectedDisplayedDirectory() throws {
         let root = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: root) }

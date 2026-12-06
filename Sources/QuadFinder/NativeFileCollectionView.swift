@@ -58,7 +58,7 @@ struct NativeFileCollectionView: NSViewRepresentable {
         weak var collection: NSCollectionView?
         private var applyingSelection = false
         private var contextClickedURL: URL?
-        private var validatedDrop: NativeValidatedDrop?
+        private var drop = NativeFileDropSession()
 
         init(_ parent: NativeFileCollectionView) { self.parent = parent }
 
@@ -167,29 +167,14 @@ struct NativeFileCollectionView: NSViewRepresentable {
             let target = NativeFileDropTarget.resolve(row: row, items: parent.items,
                                                       currentDirectory: parent.currentDirectory)
             let urls = NativeFileDragPasteboard.urls(from: draggingInfo.draggingPasteboard)
-            let operation = FinderDragOperationPolicy.operation(sourceURLs: urls,
-                targetDirectory: target, modifiers: NSEvent.modifierFlags)
-            validatedDrop = NativeValidatedDrop(sourceURLs: urls, targetDirectory: target,
-                                                intent: FinderDropIntent(operation))
-            return operation
+            return drop.propose(draggingInfo, urls: urls, target: target)
         }
 
         func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: NSDraggingInfo,
                             indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
-            let pasteboard = draggingInfo.draggingPasteboard
-            let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [NSURL] ?? []).map { $0 as URL }
-            let payloads = NativeFileDragPasteboard.payloads(from: pasteboard.pasteboardItems ?? [])
-            let all = Array(Set(urls + payloads.map(\.url)))
-            guard !all.isEmpty else { return false }
-            let fallbackTarget = NativeFileDropTarget.resolve(row: indexPath.item, items: parent.items,
-                                                              currentDirectory: parent.currentDirectory)
-            let fallbackIntent = FinderDropIntent(FinderDragOperationPolicy.operation(
-                sourceURLs: all, targetDirectory: fallbackTarget, modifiers: NSEvent.modifierFlags))
-            let accepted = NativeDropAcceptance.resolve(validated: validatedDrop, sourceURLs: all,
-                                                        fallbackTarget: fallbackTarget,
-                                                        fallbackIntent: fallbackIntent)
-            validatedDrop = nil
-            parent.receiveDrop(all, payloads.first?.sourcePaneID, accepted.targetDirectory, accepted.intent)
+            let content = NativeFileDragPasteboard.contents(from: draggingInfo.draggingPasteboard)
+            guard let accepted = drop.accept(sequence: draggingInfo.draggingSequenceNumber, urls: content.urls) else { return false }
+            parent.receiveDrop(content.urls, content.sourcePaneID, accepted.targetDirectory, accepted.intent)
             return true
         }
     }
@@ -219,8 +204,7 @@ struct NativeFileCollectionView: NSViewRepresentable {
     }
 
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        NativeFileDragOperationPolicy.mask(isInsideApplication: context == .withinApplication,
-                                           modifiers: NSEvent.modifierFlags)
+        NativeFileDragOperationPolicy.mask(isInsideApplication: context == .withinApplication)
     }
 
     override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { false }

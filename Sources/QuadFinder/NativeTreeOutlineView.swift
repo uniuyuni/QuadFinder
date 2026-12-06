@@ -64,7 +64,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
         private var applyingSelection = false
         private var contextClickedURL: URL?
         fileprivate var permitsCurrentMouseDrag = true
-        private var validatedDrop: NativeValidatedDrop?
+        private var drop = NativeFileDropSession()
         init(_ parent: NativeTreeOutlineView) { self.parent = parent }
 
         func outlineView(_ outlineView: NSOutlineView, numberOfChildrenOfItem item: Any?) -> Int {
@@ -252,28 +252,13 @@ struct NativeTreeOutlineView: NSViewRepresentable {
                                         dropChildIndex: NSOutlineViewDropOnItemIndex)
             }
             let urls = NativeFileDragPasteboard.urls(from: info.draggingPasteboard)
-            let operation = FinderDragOperationPolicy.operation(sourceURLs: urls,
-                targetDirectory: target, modifiers: NSEvent.modifierFlags)
-            validatedDrop = NativeValidatedDrop(sourceURLs: urls, targetDirectory: target,
-                                                intent: FinderDropIntent(operation))
-            return operation
+            return drop.propose(info, urls: urls, target: target)
         }
         func outlineView(_ outlineView: NSOutlineView, acceptDrop info: NSDraggingInfo,
                          item: Any?, childIndex index: Int) -> Bool {
-            let pasteboard = info.draggingPasteboard
-            let urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [NSURL] ?? []).map { $0 as URL }
-            let payloads = NativeFileDragPasteboard.payloads(from: pasteboard.pasteboardItems ?? [])
-            let all = Array(Set(urls + payloads.map(\.url)))
-            guard !all.isEmpty else { return false }
-            let fallbackRow = item.flatMap { outlineView.row(forItem: $0) } ?? -1
-            let fallbackTarget = dropTarget(row: fallbackRow)
-            let fallbackIntent = FinderDropIntent(FinderDragOperationPolicy.operation(
-                sourceURLs: all, targetDirectory: fallbackTarget, modifiers: NSEvent.modifierFlags))
-            let accepted = NativeDropAcceptance.resolve(validated: validatedDrop, sourceURLs: all,
-                                                        fallbackTarget: fallbackTarget,
-                                                        fallbackIntent: fallbackIntent)
-            validatedDrop = nil
-            parent.receiveDrop(all, payloads.first?.sourcePaneID, accepted.targetDirectory, accepted.intent)
+            let content = NativeFileDragPasteboard.contents(from: info.draggingPasteboard)
+            guard let accepted = drop.accept(sequence: info.draggingSequenceNumber, urls: content.urls) else { return false }
+            parent.receiveDrop(content.urls, content.sourcePaneID, accepted.targetDirectory, accepted.intent)
             return true
         }
     }
@@ -293,7 +278,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
         return row >= 0 ? owner?.menu(for: row) : nil
     }
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        NativeFileDragOperationPolicy.mask(isInsideApplication: context == .withinApplication, modifiers: NSEvent.modifierFlags)
+        NativeFileDragOperationPolicy.mask(isInsideApplication: context == .withinApplication)
     }
     override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { false }
     override func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {

@@ -98,7 +98,7 @@ struct NativeFileTableView: NSViewRepresentable {
         private var applyingSelection = false
         private var contextClickedURL: URL?
         fileprivate var permitsCurrentMouseDrag = true
-        private var validatedDrop: NativeValidatedDrop?
+        private var drop = NativeFileDropSession()
 
         init(_ parent: NativeFileTableView) { self.parent = parent }
 
@@ -281,28 +281,14 @@ struct NativeFileTableView: NSViewRepresentable {
                 tableView.setDropRow(pointerRow, dropOperation: .on)
             }
             let urls = NativeFileDragPasteboard.urls(from: info.draggingPasteboard)
-            let operation = FinderDragOperationPolicy.operation(sourceURLs: urls,
-                targetDirectory: target, modifiers: NSEvent.modifierFlags)
-            validatedDrop = NativeValidatedDrop(sourceURLs: urls, targetDirectory: target,
-                                                intent: FinderDropIntent(operation))
-            return operation
+            return drop.propose(info, urls: urls, target: target)
         }
 
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
                        row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-            let urls = (info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [NSURL] ?? []).map { $0 as URL }
-            let payloads = NativeFileDragPasteboard.payloads(from: info.draggingPasteboard.pasteboardItems ?? [])
-            let all = Array(Set(urls + payloads.map(\.url)))
-            guard !all.isEmpty else { return false }
-            let source = payloads.first.map(\.sourcePaneID)
-            let fallbackTarget = dropTarget(row: row)
-            let fallbackIntent = FinderDropIntent(FinderDragOperationPolicy.operation(
-                sourceURLs: all, targetDirectory: fallbackTarget, modifiers: NSEvent.modifierFlags))
-            let accepted = NativeDropAcceptance.resolve(validated: validatedDrop, sourceURLs: all,
-                                                        fallbackTarget: fallbackTarget,
-                                                        fallbackIntent: fallbackIntent)
-            validatedDrop = nil
-            parent.receiveDrop(all, source, accepted.targetDirectory, accepted.intent)
+            let content = NativeFileDragPasteboard.contents(from: info.draggingPasteboard)
+            guard let accepted = drop.accept(sequence: info.draggingSequenceNumber, urls: content.urls) else { return false }
+            parent.receiveDrop(content.urls, content.sourcePaneID, accepted.targetDirectory, accepted.intent)
             return true
         }
     }
@@ -381,8 +367,7 @@ enum NativeFileDropTarget {
     }
 
     override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        NativeFileDragOperationPolicy.mask(isInsideApplication: context == .withinApplication,
-                                           modifiers: NSEvent.modifierFlags)
+        NativeFileDragOperationPolicy.mask(isInsideApplication: context == .withinApplication)
     }
 
     override func ignoreModifierKeys(for session: NSDraggingSession) -> Bool { false }

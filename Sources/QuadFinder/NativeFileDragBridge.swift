@@ -1,10 +1,12 @@
 import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 /// The pasteboard contract shared by every browser presentation. Keeping it in
 /// one place prevents icon/column/tree drags from behaving differently.
 enum NativeFileDragPasteboard {
     static let paneItemType = NSPasteboard.PasteboardType(UTType.quadFinderPaneItem.identifier)
+    static let batchType = NSPasteboard.PasteboardType(UTType.quadFinderPaneBatch.identifier)
 
     static func item(for payload: PaneFileDragPayload) -> NSPasteboardItem {
         let item = NSPasteboardItem()
@@ -26,22 +28,28 @@ enum NativeFileDragPasteboard {
         }
     }
 
-    static func urls(from pasteboard: NSPasteboard) -> [URL] {
+    static func contents(from pasteboard: NSPasteboard) -> (urls: [URL], sourcePaneID: UUID?) {
+        let items = pasteboard.pasteboardItems ?? []
+        let payloads = payloads(from: items) + items.flatMap { item -> [PaneFileDragPayload] in
+            guard let data = item.data(forType: batchType) else { return [] }
+            return (try? JSONDecoder().decode(PaneFileDragBatchPayload.self, from: data))?.payloads ?? []
+        }
         let native = (pasteboard.readObjects(forClasses: [NSURL.self],
             options: [.urlReadingFileURLsOnly: true]) as? [NSURL] ?? []).map { $0 as URL }
-        let privateURLs = payloads(from: pasteboard.pasteboardItems ?? []).map(\.url)
-        return Array(Set(native + privateURLs)).sorted { $0.path < $1.path }
+        let urls = Array(Set(native + payloads.map(\.url))).sorted { $0.path < $1.path }
+        let source = payloads.first?.sourcePaneID
+        return (urls, payloads.allSatisfy { $0.sourcePaneID == source } ? source : nil)
+    }
+
+    static func urls(from pasteboard: NSPasteboard) -> [URL] {
+        contents(from: pasteboard).urls
     }
 }
 
 /// Pure policy used by the AppKit source and unit tests. AppKit uses the
 /// returned mask to draw its standard copy/move/link badge next to the cursor.
 enum NativeFileDragOperationPolicy {
-    static func mask(isInsideApplication: Bool, modifiers: NSEvent.ModifierFlags) -> NSDragOperation {
-        let flags = modifiers.intersection(.deviceIndependentFlagsMask)
-        if flags.contains([.command, .option]) { return .link }
-        if flags.contains(.option) { return .copy }
-        if flags.contains(.command) { return .move }
+    static func mask(isInsideApplication: Bool) -> NSDragOperation {
         // The Dock Trash proposes .delete, not .move. Advertising both for an
         // external drag lets normal file destinations negotiate move and lets
         // the Trash accept the same native file-URL pasteboard items.
@@ -117,14 +125,135 @@ struct NativeValidatedDrop: Equatable, Sendable {
     }
 }
 
-enum NativeDropAcceptance {
-    /// `validateDrop` is the point at which AppKit and the cursor agree on a
-    /// destination. The pointer can move outside that row before `acceptDrop`,
-    /// so acceptance must preserve the validated target and operation together.
-    static func resolve(validated: NativeValidatedDrop?, sourceURLs: [URL],
-                        fallbackTarget: URL, fallbackIntent: FinderDropIntent) -> NativeValidatedDrop {
-        if let validated, validated.matches(sourceURLs: sourceURLs) { return validated }
-        return NativeValidatedDrop(sourceURLs: sourceURLs, targetDirectory: fallbackTarget,
-                                   intent: fallbackIntent)
+@MainActor
+struct NativeFileDropSession {
+    private var sequence: Int?
+    private var validated: NativeValidatedDrop?
+
+    mutating func propose(_ info: any NSDraggingInfo, urls: [URL], target: URL) -> NSDragOperation {
+        propose(sequence: info.draggingSequenceNumber, urls: urls, target: target,
+                allowed: info.draggingSourceOperationMask, modifiers: NSEvent.modifierFlags)
+    }
+
+    mutating func propose(sequence: Int, urls: [URL], target: URL,
+                          allowed: NSDragOperation, modifiers: NSEvent.ModifierFlags) -> NSDragOperation {
+        self.sequence = sequence
+        guard !urls.isEmpty else {
+            validated = nil
+            return []
+        }
+        let preferred = FinderDragOperationPolicy.operation(sourceURLs: urls, targetDirectory: target, modifiers: modifiers)
+        let operation = Self.offeredOperation(preferred, allowed: allowed, modifiers: modifiers)
+        guard !operation.isEmpty else {
+            validated = nil
+            return []
+        }
+        validated = NativeValidatedDrop(sourceURLs: urls, targetDirectory: target, intent: FinderDropIntent(operation))
+        return operation
+    }
+
+    nonisolated static func offeredOperation(_ preferred: NSDragOperation, allowed: NSDragOperation,
+                                            modifiers: NSEvent.ModifierFlags) -> NSDragOperation {
+        if allowed.contains(preferred) { return preferred }
+        if modifiers.intersection([.command, .option]).isEmpty, allowed.contains(.copy) {
+            return .copy
+        }
+        return []
+    }
+
+    mutating func accept(sequence: Int, urls: [URL]) -> NativeValidatedDrop? {
+        defer { self = Self() }
+        guard sequence == self.sequence, let validated, validated.matches(sourceURLs: urls) else { return nil }
+        return validated
+    }
+}
+
+/// The pane handles drops outside its native file views, including empty folders.
+struct PaneFileDropArea<Content: View>: NSViewRepresentable {
+    let directory: URL?
+    @Binding var isTargeted: Bool
+    let receiveDrop: ([URL], UUID?, URL, FinderDropIntent) -> Void
+    @ViewBuilder let content: () -> Content
+
+    func makeNSView(context: Context) -> PaneFileDropHostingView<Content> {
+        PaneFileDropHostingView(rootView: content())
+    }
+
+    func updateNSView(_ view: PaneFileDropHostingView<Content>, context: Context) {
+        view.hostingView.rootView = content()
+        view.directory = directory
+        view.targeted = { value in
+            if isTargeted != value { isTargeted = value }
+        }
+        view.receiveDrop = receiveDrop
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: PaneFileDropHostingView<Content>,
+                      context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite,
+              let height = proposal.height, height.isFinite else { return nil }
+        return CGSize(width: width, height: height)
+    }
+}
+
+final class PaneFileDropHostingView<Content: View>: NSView {
+    let hostingView: NSHostingView<Content>
+    var directory: URL? {
+        didSet {
+            if directory == nil { drop = NativeFileDropSession() }
+        }
+    }
+    var targeted: ((Bool) -> Void)?
+    var receiveDrop: (([URL], UUID?, URL, FinderDropIntent) -> Void)?
+    private var drop = NativeFileDropSession()
+
+    init(rootView: Content) {
+        hostingView = NSHostingView(rootView: rootView)
+        super.init(frame: .zero)
+        hostingView.frame = bounds
+        hostingView.autoresizingMask = [.width, .height]
+        addSubview(hostingView)
+        registerForDraggedTypes([.fileURL, NativeFileDragPasteboard.paneItemType, NativeFileDragPasteboard.batchType])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var intrinsicContentSize: NSSize { hostingView.intrinsicContentSize }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        draggingUpdated(sender)
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard let directory else {
+            draggingExited(sender)
+            return []
+        }
+        let urls = NativeFileDragPasteboard.urls(from: sender.draggingPasteboard)
+        let operation = drop.propose(sender, urls: urls, target: directory)
+        targeted?(!operation.isEmpty)
+        return operation
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        drop = NativeFileDropSession()
+        targeted?(false)
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { directory != nil }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let content = NativeFileDragPasteboard.contents(from: sender.draggingPasteboard)
+        let accepted = drop.accept(sequence: sender.draggingSequenceNumber, urls: content.urls)
+        targeted?(false)
+        guard let accepted, let directory, FileURLIdentity.isSame(directory, accepted.targetDirectory),
+              let receiveDrop else { return false }
+        receiveDrop(content.urls, content.sourcePaneID, accepted.targetDirectory, accepted.intent)
+        return true
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        draggingExited(sender)
     }
 }

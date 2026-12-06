@@ -3,7 +3,7 @@ import Foundation
 
 @MainActor
 final class PaneBrowserModel: ObservableObject {
-    @Published private(set) var items: [FileItem] = []
+    @Published private(set) var items: [FileItem] = [] { didSet { sortedCache = nil } }
     @Published private(set) var isLoading = false
     @Published private(set) var loadError: UserFacingError?
     private(set) var needsFolderAccess = false
@@ -16,10 +16,20 @@ final class PaneBrowserModel: ObservableObject {
     private var latestChangeRequest: (url: URL, showsHiddenFiles: Bool, bookmark: Data?)?
     private var observedURL: URL?
     private var loadGeneration = UUID()
+    /// The pane's body runs on every workspace change (a selection click in any pane),
+    /// so the sorted list is kept until the items or the order change.
+    private var sortedCache: (descriptor: FileSortDescriptor, items: [FileItem])?
 
     init(paneID: UUID, fileSystem: FileSystemService = FileSystemService()) {
         self.paneID = paneID
         self.fileSystem = fileSystem
+    }
+
+    func sortedItems(_ descriptor: FileSortDescriptor) -> [FileItem] {
+        if let sortedCache, sortedCache.descriptor == descriptor { return sortedCache.items }
+        let sorted = descriptor.sorted(items)
+        sortedCache = (descriptor, sorted)
+        return sorted
     }
 
     func load(url: URL, showsHiddenFiles: Bool, bookmark: Data?, bypassCache: Bool = false) {

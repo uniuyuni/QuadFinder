@@ -207,6 +207,7 @@ struct FinderActionService: Sendable {
 
 extension WorkspaceStore {
     func copySelectionToClipboard(cut: Bool) {
+        guard !isActivePaneSearching else { return }
         guard let pane = activePane, !pane.selectedURLs.isEmpty else {
             error = UserFacingError(title: L10n.tr("項目が選択されていません"), message: FinderActionError.noSelection.localizedDescription)
             return
@@ -215,6 +216,7 @@ extension WorkspaceStore {
     }
 
     func preparePasteFromClipboard(moving: Bool = false) {
+        guard !isActivePaneSearching else { return }
         guard let target = activePane else { return }
         let contents = FinderClipboard.shared.readSnapshot()
         guard !contents.urls.isEmpty else {
@@ -240,11 +242,13 @@ extension WorkspaceStore {
     }
 
     func quickLookSelection() {
+        guard !isActivePaneSearching else { return }
         guard let pane = activePane, !pane.selectedURLs.isEmpty else { return }
         QuickLookPresenter.shared.preview(pane.selectedURLs.sorted { $0.path < $1.path })
     }
 
     func moveSelectionToTrash() {
+        guard !isActivePaneSearching else { return }
         guard let pane = activePane else { return }
         trashImmediately(Array(pane.selectedURLs), accessBookmark: pane.accessBookmark)
     }

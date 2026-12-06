@@ -8,6 +8,50 @@ struct WorkspaceStateTests {
         WorkspaceStore(persistence: MemoryWorkspacePersistence(storage: .init()))
     }
 
+    @Test func applyingTheSamePaneSetClosesSearchWithoutPersistingIt() throws {
+        let root = try makeSearchTestDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paneSets = PaneSetStore(directoryURL: root)
+        let store = WorkspaceStore(persistence: MemoryWorkspacePersistence(storage: .init()), paneSets: paneSets)
+        let paneID = store.state.activePaneID
+        store.setSelection([root.appendingPathComponent("example")], in: paneID)
+        let saved = try paneSets.save(name: "Search test", workspace: store.state)
+        let original = store.state
+        store.openPaneSearch(paneID)
+        let search = try #require(store.visiblePaneSearch(paneID))
+        #expect(store.state == original)
+        let encoded = try JSONEncoder().encode(store.state)
+        #expect(try JSONDecoder().decode(WorkspaceState.self, from: encoded) == original)
+
+        store.moveSelectionToTrash()
+        store.prepareExplicitTransfer(kind: .move)
+        #expect(store.pendingTrash == nil)
+        #expect(store.pendingTransfer == nil)
+        #expect(store.error == nil)
+        #expect(store.state == original)
+        store.prepareDrop(sourcePaneID: nil, targetPaneID: paneID, urls: [root.appendingPathComponent("example")])
+        #expect(store.pendingDrop == nil)
+        #expect(store.operationQueue.jobs.isEmpty)
+
+        store.applyPaneSet(saved.id)
+        #expect(!store.isPaneSearching(paneID))
+        #expect(search.origin == nil)
+        #expect(store.state == original)
+    }
+
+    @Test func searchClosesWhenItsTabOrFolderChanges() throws {
+        let store = makeStore()
+        let id = store.state.activePaneID
+        let tab = try #require(store.activePane?.activeTabID)
+        store.addTab(to: id)
+        store.openPaneSearch(id)
+        store.selectTab(tab, in: id)
+        #expect(!store.isPaneSearching(id))
+        store.openPaneSearch(id)
+        store.navigate(paneID: id, to: URL(fileURLWithPath: "/tmp/search-navigation"))
+        #expect(!store.isPaneSearching(id))
+    }
+
     @Test func addsAtMostFourIndependentPanes() {
         let store = makeStore()
         store.addPane()

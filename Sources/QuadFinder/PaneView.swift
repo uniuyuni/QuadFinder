@@ -75,52 +75,24 @@ struct PaneView: View {
 
     var body: some View {
         if let pane = workspace.pane(id: paneID) {
-            VStack(spacing: 0) {
-                header(pane)
-                tabBar(pane)
-                Divider()
-                content(pane)
-                    .contextMenu {
-                        fileContextMenu(
-                            urls: pane.selectedURLs.sorted { $0.path < $1.path },
-                            pane: pane
-                        )
-                    }
-                Divider()
-                statusBar(pane)
-            }
-            .background(Color(nsColor: .controlBackgroundColor))
-            .overlay {
-                RoundedRectangle(cornerRadius: 5)
-                    .strokeBorder(workspace.state.activePaneID == paneID ? Color.accentColor : .clear, lineWidth: 2)
-            }
-            .overlay {
-                if isDropTargeted {
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(Color.accentColor.opacity(0.12))
-                        .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [7]))
-                        .allowsHitTesting(false)
-                }
-            }
-            .contentShape(Rectangle())
-            .overlay {
-                PaneInputRouter(
-                    isActivePane: { workspace.state.activePaneID == paneID },
-                    activate: { workspace.activate(paneID) },
-                    toggleQuickLook: { toggleQuickLook() },
-                    selectAllVisible: {
-                        workspace.setSelection(Set(browser.items.map(\.url)), in: paneID)
-                    },
-                    transferSelection: { workspace.prepareExplicitTransfer(kind: $0) },
-                    performFinderAction: { performSelectionAction($0, pane: pane) }
-                )
-                .allowsHitTesting(false)
+            PaneFileDropArea(directory: workspace.isPaneSearching(paneID) ? nil : pane.currentURL, isTargeted: $isDropTargeted,
+                             receiveDrop: { urls, sourcePaneID, directory, intent in
+                workspace.prepareDrop(sourcePaneID: sourcePaneID, targetPaneID: paneID,
+                                      targetDirectoryURL: directory, urls: urls, intent: intent)
+            }) {
+                paneContents(pane)
             }
             .onAppear { load(pane) }
-            .onDisappear { browser.cancel() }
+            .onDisappear {
+                browser.cancel()
+                workspace.closePaneSearch(paneID)
+            }
             .onChange(of: pane.currentURL) { _, _ in loadCurrent() }
             .onChange(of: pane.activeTabID) { _, _ in loadCurrent() }
             .onChange(of: pane.showsHiddenFiles) { _, _ in loadCurrent() }
+            .onChange(of: workspace.isPaneSearching(paneID)) { _, searching in
+                if searching { isDropTargeted = false }
+            }
             .onReceive(NotificationCenter.default.publisher(for: .quadFinderPaneMenuCommand)) { note in
                 guard workspace.state.activePaneID == paneID, let command = note.object as? PaneMenuCommand else { return }
                 switch command {
@@ -141,31 +113,78 @@ struct PaneView: View {
                 browser.reloadAfterDirectoryChange(url: pane.currentURL, showsHiddenFiles: pane.showsHiddenFiles,
                                                    bookmark: pane.accessBookmark)
             }
-            .dropDestination(for: URL.self) { urls, _ in
-                workspace.prepareDrop(sourcePaneID: nil, targetPaneID: paneID, urls: urls)
-                return true
-            } isTargeted: { isDropTargeted = $0 }
-            .dropDestination(for: PaneFileDragPayload.self) { payloads, _ in
-                guard let sourcePaneID = payloads.first?.sourcePaneID,
-                      payloads.allSatisfy({ $0.sourcePaneID == sourcePaneID }) else { return false }
-                workspace.prepareDrop(
-                    sourcePaneID: sourcePaneID,
-                    targetPaneID: paneID,
-                    urls: payloads.map(\.url)
-                )
-                return true
-            } isTargeted: { isDropTargeted = $0 }
-            .dropDestination(for: PaneFileDragBatchPayload.self) { batches, _ in
-                let payloads = batches.flatMap(\.payloads)
-                guard let sourcePaneID = payloads.first?.sourcePaneID,
-                      !payloads.isEmpty,
-                      payloads.allSatisfy({ $0.sourcePaneID == sourcePaneID }) else { return false }
-                workspace.prepareDrop(sourcePaneID: sourcePaneID, targetPaneID: paneID, urls: payloads.map(\.url))
-                return true
-            } isTargeted: { isDropTargeted = $0 }
             .accessibilityElement(children: .contain)
             .accessibilityLabel(L10n.format("ペイン%1$lld、%2$@、%3$@", Int64(paneNumber), pane.currentURL.lastPathComponent, L10n.tr(workspace.state.activePaneID == paneID ? "アクティブ" : "非アクティブ")))
             .sheet(item: $getInfoModel) { GetInfoSheet(model: $0) }
+        }
+    }
+
+    private func paneContents(_ pane: PaneState) -> some View {
+        VStack(spacing: 0) {
+            header(pane)
+            tabBar(pane)
+            Divider()
+            if let search = workspace.visiblePaneSearch(paneID), let origin = search.origin {
+                PaneFileSearchView(model: search, origin: origin, start: { query in
+                    if let current = workspace.pane(id: paneID) { search.start(query, pane: current) }
+                }, retry: {
+                    if let current = workspace.pane(id: paneID) { search.retry(pane: current) }
+                }, close: {
+                    workspace.closePaneSearch(paneID)
+                }, act: { result, action in
+                    guard let current = workspace.pane(id: paneID) else { return }
+                    search.validate(result, action: action, pane: current) { url in
+                        guard workspace.visiblePaneSearch(paneID) === search,
+                              let latest = workspace.pane(id: paneID),
+                              PaneFileSearchOrigin(latest) == origin else { return }
+                        if action != .open {
+                            workspace.closePaneSearch(paneID)
+                            if latest.currentURL.standardizedFileURL != url.standardizedFileURL {
+                                workspace.navigate(paneID: paneID, to: url)
+                            }
+                        } else {
+                            workspace.openFile(url, bookmark: latest.accessBookmark, paneID: paneID,
+                                               extractsArchives: result.isArchive)
+                        }
+                    }
+                })
+                .id(origin)
+            } else {
+                content(pane)
+                    .contextMenu {
+                        fileContextMenu(urls: pane.selectedURLs.sorted { $0.path < $1.path }, pane: pane)
+                    }
+                Divider()
+                statusBar(pane)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor))
+        .overlay {
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(workspace.state.activePaneID == paneID ? Color.accentColor : .clear, lineWidth: 2)
+        }
+        .overlay {
+            if isDropTargeted, !workspace.isPaneSearching(paneID) {
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color.accentColor.opacity(0.12))
+                    .strokeBorder(Color.accentColor, style: StrokeStyle(lineWidth: 3, dash: [7]))
+                    .allowsHitTesting(false)
+            }
+        }
+        .contentShape(Rectangle())
+        .overlay {
+            PaneInputRouter(
+                isActivePane: { workspace.state.activePaneID == paneID },
+                isShowingSearch: { workspace.isPaneSearching(paneID) },
+                activate: { workspace.activate(paneID) },
+                toggleQuickLook: { toggleQuickLook() },
+                selectAllVisible: {
+                    workspace.setSelection(Set(browser.items.map(\.url)), in: paneID)
+                },
+                transferSelection: { workspace.prepareExplicitTransfer(kind: $0) },
+                performFinderAction: { performSelectionAction($0, pane: pane) }
+            )
+            .allowsHitTesting(false)
         }
     }
 
@@ -271,6 +290,10 @@ struct PaneView: View {
                 Button { enterFolderPath() } label: {
                     Label(L10n.tr("パスを入力…"), systemImage: "text.cursor")
                 }
+                Button { workspace.openPaneSearch(paneID) } label: {
+                    Label(L10n.tr("ファイル検索…"), systemImage: "magnifyingglass")
+                }
+                .disabled(workspace.isPaneSearching(paneID))
             } label: {
                 Image(systemName: "folder.badge.gearshape")
                     .frame(width: 18, height: 18)
@@ -280,10 +303,16 @@ struct PaneView: View {
             .help(L10n.tr("場所を開く"))
             .accessibilityLabel(L10n.tr("場所を開く"))
             Menu {
-                Button { setViewStyle(.list) } label: { Label(L10n.tr("リスト"), systemImage: "list.bullet") }
-                Button { setViewStyle(.icons) } label: { Label(L10n.tr("アイコン"), systemImage: "square.grid.2x2") }
-                Button { setViewStyle(.columns) } label: { Label(L10n.tr("カラム"), systemImage: "rectangle.split.3x1") }
-                Button { setViewStyle(.tree) } label: { Label(L10n.tr("ツリー"), systemImage: "list.bullet.indent") }
+                Picker(L10n.tr("表示形式"), selection: Binding(
+                    get: { pane.viewStyle },
+                    set: { style in setViewStyle(style) }
+                )) {
+                    Label(L10n.tr("リスト"), systemImage: viewStyleIcon(.list)).tag(FileViewStyle.list)
+                    Label(L10n.tr("アイコン"), systemImage: viewStyleIcon(.icons)).tag(FileViewStyle.icons)
+                    Label(L10n.tr("カラム"), systemImage: viewStyleIcon(.columns)).tag(FileViewStyle.columns)
+                    Label(L10n.tr("ツリー"), systemImage: viewStyleIcon(.tree)).tag(FileViewStyle.tree)
+                }
+                .pickerStyle(.inline)
             } label: {
                 Image(systemName: viewStyleIcon(pane.viewStyle))
                     .frame(width: 18, height: 18)
@@ -349,7 +378,7 @@ struct PaneView: View {
                 NativeFileTableView(
                     paneID: paneID,
                     currentDirectory: pane.currentURL,
-                    items: pane.sortDescriptor.sorted(browser.items),
+                    items: browser.sortedItems(pane.sortDescriptor),
                     selection: selectionBinding(pane),
                     activate: { workspace.activate(paneID) },
                     open: open,
@@ -370,7 +399,7 @@ struct PaneView: View {
             NativeFileCollectionView(
                 paneID: paneID,
                 currentDirectory: pane.currentURL,
-                items: pane.sortDescriptor.sorted(browser.items),
+                items: browser.sortedItems(pane.sortDescriptor),
                 selection: selectionBinding(pane),
                 activate: { workspace.activate(paneID) },
                 open: open,
@@ -544,6 +573,7 @@ struct PaneView: View {
     }
 
     private func performContextAction(_ action: FinderContextAction, urls: [URL], pane: PaneState) {
+        guard !workspace.isPaneSearching(paneID) else { return }
         workspace.activate(paneID)
         workspace.setSelection(Set(urls), in: paneID)
         switch action {
@@ -580,6 +610,7 @@ struct PaneView: View {
     }
 
     private func performSelectionAction(_ action: FinderContextAction, pane: PaneState) -> Bool {
+        guard !workspace.isPaneSearching(paneID) else { return false }
         let urls = pane.selectedURLs.sorted { $0.path < $1.path }
         let model = FinderContextActionModel(context: FinderContext(
             selectedURLs: urls, clickedURL: nil, currentDirectory: pane.currentURL,
@@ -677,6 +708,7 @@ struct PaneView: View {
         Binding(
             get: { pane.selectedURLs },
             set: { selected in
+                guard !workspace.isPaneSearching(paneID) else { return }
                 workspace.activate(paneID)
                 workspace.setSelection(selected, in: paneID)
             }
@@ -684,6 +716,7 @@ struct PaneView: View {
     }
 
     private func open(_ item: FileItem) {
+        guard !workspace.isPaneSearching(paneID) else { return }
         if FileItemActivationPolicy.navigatesInside(item) {
             workspace.navigate(paneID: paneID, to: item.url)
         } else {

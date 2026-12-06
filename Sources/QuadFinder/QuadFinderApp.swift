@@ -5,10 +5,17 @@ import SwiftUI
 struct QuadFinderApp: App {
     @StateObject private var workspace = WorkspaceStore()
     @StateObject private var transferPlanWindows = TransferPlanWindows()
+    @StateObject private var diskUsageWindows = DiskUsageWindows()
+
+    init() {
+        // The sort keys check themselves against the system order once (about 50 ms);
+        // do it before the first folder is sorted on the main thread.
+        Task.detached(priority: .userInitiated) { _ = PaneSearchSortKey.builder }
+    }
 
     var body: some Scene {
         Window("QuadFinder", id: "main") {
-            ContentView(transferPlanWindows: transferPlanWindows)
+            ContentView(transferPlanWindows: transferPlanWindows, diskUsageWindows: diskUsageWindows)
                 .environmentObject(workspace)
         }
         .windowStyle(.titleBar)
@@ -33,25 +40,25 @@ struct QuadFinderApp: App {
             }
             CommandGroup(replacing: .pasteboard) {
                 Button(L10n.tr("コピー")) {
-                    if !AppCommandRouting.sendTextAction(#selector(NSText.copy(_:))), AppCommandRouting.workspaceCommandsAllowed {
+                    if !AppCommandRouting.sendTextAction(#selector(NSText.copy(_:))), fileCommandsAllowed {
                         workspace.copySelectionToClipboard(cut: false)
                     }
                 }
                     .keyboardShortcut("c", modifiers: [.command])
                 Button(L10n.tr("カット")) {
-                    if !AppCommandRouting.sendTextAction(#selector(NSText.cut(_:))), AppCommandRouting.workspaceCommandsAllowed {
+                    if !AppCommandRouting.sendTextAction(#selector(NSText.cut(_:))), fileCommandsAllowed {
                         workspace.copySelectionToClipboard(cut: true)
                     }
                 }
                     .keyboardShortcut("x", modifiers: [.command])
                 Button(L10n.tr("貼り付け")) {
-                    if !AppCommandRouting.sendTextAction(#selector(NSText.paste(_:))), AppCommandRouting.workspaceCommandsAllowed {
+                    if !AppCommandRouting.sendTextAction(#selector(NSText.paste(_:))), fileCommandsAllowed {
                         workspace.preparePasteFromClipboard()
                     }
                 }
                     .keyboardShortcut("v", modifiers: [.command])
                 Button(L10n.tr("項目をここに移動")) {
-                    if AppCommandRouting.paneShortcutsAllowed {
+                    if AppCommandRouting.paneShortcutsAllowed, fileCommandsAllowed {
                         workspace.preparePasteFromClipboard(moving: true)
                     }
                 }
@@ -59,15 +66,17 @@ struct QuadFinderApp: App {
                 paneShortcut("パスをコピー", "c", modifiers: [.command, .option], command: .file(.copyPath))
                 Divider()
                 Button(L10n.tr("クイックルック")) {
-                    if AppCommandRouting.workspaceCommandsAllowed { workspace.quickLookSelection() }
+                    if fileCommandsAllowed { workspace.quickLookSelection() }
                 }
                 Button(L10n.tr("ゴミ箱に入れる")) {
-                    if AppCommandRouting.workspaceCommandsAllowed { workspace.moveSelectionToTrash() }
+                    if fileCommandsAllowed { workspace.moveSelectionToTrash() }
                 }
                     .keyboardShortcut(.delete, modifiers: [.command])
                 Divider()
                 Button(L10n.tr("すべてを選択")) {
-                    if !AppCommandRouting.sendSelectAllToFirstResponder(), AppCommandRouting.workspaceCommandsAllowed {
+                    if workspace.isActivePaneSearching {
+                        _ = AppCommandRouting.sendTextAction(#selector(NSText.selectAll(_:)))
+                    } else if !AppCommandRouting.sendSelectAllToFirstResponder(), fileCommandsAllowed {
                         NotificationCenter.default.post(name: .quadFinderSelectAllInActivePane, object: nil)
                     }
                 }
@@ -86,13 +95,13 @@ struct QuadFinderApp: App {
                 Divider()
             }
             CommandGroup(after: .newItem) {
-                Button(L10n.tr("ペインを追加")) { workspace.addPane() }
+                Button(L10n.tr("ペインを追加")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.addPane() } }
                     .keyboardShortcut("n", modifiers: [.control, .option, .command])
                     .disabled(!workspace.canAddPane)
-                Button(L10n.tr("アクティブペインを閉じる")) { workspace.closeActivePane() }
+                Button(L10n.tr("アクティブペインを閉じる")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.closeActivePane() } }
                     .keyboardShortcut("w", modifiers: [.control, .option, .command])
                     .disabled(!workspace.canClosePane)
-                Button(L10n.tr("閉じたペインを復元")) { workspace.restoreClosedPane() }
+                Button(L10n.tr("閉じたペインを復元")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.restoreClosedPane() } }
                     .disabled(workspace.recentlyClosedPane == nil || !workspace.canAddPane)
             }
             CommandGroup(after: .toolbar) {
@@ -108,51 +117,56 @@ struct QuadFinderApp: App {
                 paneShortcut("パスを入力…", "g", modifiers: [.command, .shift], command: .enterPath)
             }
             CommandMenu(L10n.tr("ペイン")) {
-                Button(L10n.tr("次のペイン")) { workspace.activateNext() }
+                Button(L10n.tr("次のペイン")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activateNext() } }
                     .keyboardShortcut(.tab, modifiers: [.control])
-                Button(L10n.tr("前のペイン")) { workspace.activateNext(reverse: true) }
+                Button(L10n.tr("前のペイン")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activateNext(reverse: true) } }
                     .keyboardShortcut(.tab, modifiers: [.control, .shift])
                 Divider()
-                Button(L10n.tr("ペイン1")) { workspace.activatePane(number: 1) }
+                Button(L10n.tr("ペイン1")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activatePane(number: 1) } }
                     .keyboardShortcut("1", modifiers: [.control])
-                Button(L10n.tr("ペイン2")) { workspace.activatePane(number: 2) }
+                Button(L10n.tr("ペイン2")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activatePane(number: 2) } }
                     .keyboardShortcut("2", modifiers: [.control])
                     .disabled(workspace.state.panes.count < 2)
-                Button(L10n.tr("ペイン3")) { workspace.activatePane(number: 3) }
+                Button(L10n.tr("ペイン3")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activatePane(number: 3) } }
                     .keyboardShortcut("3", modifiers: [.control])
                     .disabled(workspace.state.panes.count < 3)
-                Button(L10n.tr("ペイン4")) { workspace.activatePane(number: 4) }
+                Button(L10n.tr("ペイン4")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activatePane(number: 4) } }
                     .keyboardShortcut("4", modifiers: [.control])
                     .disabled(workspace.state.panes.count < 4)
                 Divider()
-                Button(L10n.tr("左のペイン")) { workspace.activateDirection(horizontal: -1, vertical: 0) }
+                Button(L10n.tr("左のペイン")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activateDirection(horizontal: -1, vertical: 0) } }
                     .keyboardShortcut(.leftArrow, modifiers: [.control, .option])
-                Button(L10n.tr("右のペイン")) { workspace.activateDirection(horizontal: 1, vertical: 0) }
+                Button(L10n.tr("右のペイン")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activateDirection(horizontal: 1, vertical: 0) } }
                     .keyboardShortcut(.rightArrow, modifiers: [.control, .option])
-                Button(L10n.tr("上のペイン")) { workspace.activateDirection(horizontal: 0, vertical: -1) }
+                Button(L10n.tr("上のペイン")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activateDirection(horizontal: 0, vertical: -1) } }
                     .keyboardShortcut(.upArrow, modifiers: [.control, .option])
-                Button(L10n.tr("下のペイン")) { workspace.activateDirection(horizontal: 0, vertical: 1) }
+                Button(L10n.tr("下のペイン")) { if !AppCommandRouting.diskUsageWindowIsKey { workspace.activateDirection(horizontal: 0, vertical: 1) } }
                     .keyboardShortcut(.downArrow, modifiers: [.control, .option])
                 Divider()
                 Button(L10n.tr(workspace.state.maximizedPaneID == nil ? "アクティブペインを一時最大化" : "グリッドに戻す")) {
-                    workspace.toggleMaximize()
+                    if !AppCommandRouting.diskUsageWindowIsKey { workspace.toggleMaximize() }
                 }
                 .keyboardShortcut(.return, modifiers: [.control, .option])
                 Divider()
                 Button(L10n.tr("選択項目を他ペインへコピー")) {
-                    if AppCommandRouting.workspaceCommandsAllowed { workspace.prepareExplicitTransfer(kind: .copy) }
+                    if fileCommandsAllowed { workspace.prepareExplicitTransfer(kind: .copy) }
                 }
                 Button(L10n.tr("選択項目を他ペインへ移動")) {
-                    if AppCommandRouting.workspaceCommandsAllowed { workspace.prepareExplicitTransfer(kind: .move) }
+                    if fileCommandsAllowed { workspace.prepareExplicitTransfer(kind: .move) }
                 }
             }
         }
+    }
+
+    private var fileCommandsAllowed: Bool {
+        AppCommandRouting.workspaceCommandsAllowed && !workspace.isActivePaneSearching
     }
 
     private func paneShortcut(_ title: String, _ key: KeyEquivalent, modifiers: EventModifiers = .command,
                               command: PaneMenuCommand) -> some View {
         Button(L10n.tr(title)) {
             guard AppCommandRouting.paneShortcutsAllowed else { return }
+            if case .file = command, !fileCommandsAllowed { return }
             NotificationCenter.default.post(name: .quadFinderPaneMenuCommand, object: command)
         }
         .keyboardShortcut(key, modifiers: modifiers)
@@ -161,7 +175,13 @@ struct QuadFinderApp: App {
 
 @MainActor
 enum AppCommandRouting {
-    static var workspaceCommandsAllowed: Bool { !(NSApp.keyWindow is TransferPlanWindow) }
+    static var workspaceCommandsAllowed: Bool {
+        !(NSApp.keyWindow is TransferPlanWindow) && !diskUsageWindowIsKey
+    }
+
+    static var diskUsageWindowIsKey: Bool {
+        (NSApp.keyWindow?.sheetParent ?? NSApp.keyWindow) is DiskUsageWindow
+    }
 
     static var paneShortcutsAllowed: Bool {
         guard workspaceCommandsAllowed, NSApp.modalWindow == nil, let window = NSApp.keyWindow else { return false }
