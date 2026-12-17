@@ -47,7 +47,6 @@ struct TextEditorModuleTests {
     @Test func lineAndSizeThresholdConstantsAreBounded() {
         #expect(TextModuleIO.normalLimit == 100_000_000)
         #expect(TextModuleIO.windowSize <= 2 * 1_024 * 1_024)
-        #expect(ModulePanelLayout.moduleWidth(availableWidth: 500) <= 560)
     }
 
     @Test func imageHexAndTextUseTheSameSideModuleWidthPolicy() {
@@ -55,33 +54,6 @@ struct TextEditorModuleTests {
         #expect(ModulePanelLayout.hexPolicy == ModulePanelLayout.textPolicy)
         #expect(ModulePanelLayout.textPolicy.maximumWidth.isFinite)
     }
-
-    @Test func legacyTextWidthsAreMigratedIntoTheSharedRange() {
-        #expect(ModulePanelLayout.normalizedPersistedWidth(120) == ModulePanelLayout.minimumWidth)
-        #expect(ModulePanelLayout.normalizedPersistedWidth(440) == 440)
-        #expect(ModulePanelLayout.normalizedPersistedWidth(800) == ModulePanelLayout.maximumWidth)
-        #expect(ModulePanelLayout.normalizedPersistedWidth(.infinity) == ModulePanelLayout.idealWidth)
-    }
-
-    @Test func modulesReceiveEqualAllocationsAndKeepThePaneMinimum() {
-        let available: CGFloat = 680
-        let image = ModulePanelLayout.moduleWidth(
-            availableWidth: available,
-            preferredWidth: ModulePanelLayout.imagePolicy.idealWidth
-        )
-        let hex = ModulePanelLayout.moduleWidth(
-            availableWidth: available,
-            preferredWidth: ModulePanelLayout.hexPolicy.idealWidth
-        )
-        let text = ModulePanelLayout.moduleWidth(
-            availableWidth: available,
-            preferredWidth: ModulePanelLayout.textPolicy.idealWidth
-        )
-        #expect(image == hex)
-        #expect(hex == text)
-        #expect(available - text - ModulePanelLayout.dividerWidth >= ModulePanelLayout.paneMinimumWidth)
-    }
-
 
     @Test func dirtySelectionTransitionWaitsForAnExplicitDecision() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

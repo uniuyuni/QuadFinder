@@ -616,9 +616,6 @@ struct TextEditorModuleView: View {
     @State private var error: String?
     @State private var showCompare = false
     @AppStorage("TextEditorModule.autosave") private var autosave = false
-    @AppStorage("TextEditorModule.width") private var panelWidth = Double(ModulePanelLayout.idealWidth)
-    @State private var resizeStart: (x: CGFloat, width: CGFloat)?
-    @State private var transientWidth: CGFloat?
     @State private var transition = TextDirtyTransitionCoordinator()
     @State private var documentPaneID: UUID?
     @State private var showsDirtyPrompt = false
@@ -657,29 +654,11 @@ struct TextEditorModuleView: View {
         }
         .padding(8)
         .frame(minWidth: ModulePanelLayout.textPolicy.minimumWidth,
-               idealWidth: effectivePanelWidth,
-               maxWidth: effectivePanelWidth,
+               idealWidth: ModulePanelLayout.textPolicy.idealWidth,
+               maxWidth: .infinity,
                alignment: .topLeading)
         .background(.regularMaterial)
-        .overlay(alignment: .leading) {
-            Rectangle().fill(.clear).frame(width: 5).contentShape(Rectangle()).gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .global)
-                    .onChanged { value in
-                        if resizeStart == nil { resizeStart = (value.startLocation.x, effectivePanelWidth) }
-                        if let start = resizeStart {
-                            transientWidth = ModulePanelLayout.textPolicy.clamp(start.width + start.x - value.location.x)
-                        }
-                    }
-                    .onEnded { _ in
-                        if let width = transientWidth { panelWidth = ModulePanelLayout.normalizedPersistedWidth(width) }
-                        transientWidth = nil
-                        resizeStart = nil
-                    }
-            ).onHover { inside in if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() } }
-        }
         .onAppear {
-            // Migrate widths saved by the earlier 240...800 implementation.
-            panelWidth = ModulePanelLayout.normalizedPersistedWidth(panelWidth)
             closeRegistration = closeRouter.install(requestClose)
         }
         .onDisappear { closeRouter.uninstall(closeRegistration); closeRegistration = nil }
@@ -734,9 +713,6 @@ struct TextEditorModuleView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var effectivePanelWidth: CGFloat {
-        ModulePanelLayout.textPolicy.clamp(transientWidth ?? panelWidth)
-    }
 
     @ViewBuilder private var content: some View {
         switch model.state {

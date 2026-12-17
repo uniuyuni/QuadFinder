@@ -58,7 +58,7 @@ struct SelectionInfoModuleView: View {
             }
         }
         .padding(10)
-        .frame(minWidth: 230, idealWidth: 280)
+        .frame(minWidth: 230, idealWidth: 280, maxWidth: .infinity)
         .background(.regularMaterial)
     }
 }

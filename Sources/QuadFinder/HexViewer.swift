@@ -276,7 +276,7 @@ struct HexViewerModuleView: View {
         // to this module, while narrow content scrolls horizontally.
         .frame(minWidth: ModulePanelLayout.minimumWidth,
                idealWidth: ModulePanelLayout.idealWidth,
-               maxWidth: ModulePanelLayout.maximumWidth,
+               maxWidth: .infinity,
                alignment: .topLeading)
         .background(.regularMaterial)
         .task(id: selectedFile) { controller.load(url: selectedFile) }

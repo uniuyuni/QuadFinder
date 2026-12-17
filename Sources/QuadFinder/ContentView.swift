@@ -9,6 +9,7 @@ struct ContentView: View {
     @State private var showsOperationHistory = false
     @StateObject private var sidebarStore = SidebarStore()
     @StateObject private var textEditorCloseRouter = TextEditorModuleCloseRouter()
+    @AppStorage("ModuleArea.fraction") private var moduleAreaFraction = 0.0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -104,14 +105,43 @@ struct ContentView: View {
         .onDisappear { sidebarStore.stopObservingMounts() }
     }
 
+    private var visibleModuleCount: Int {
+        let modules = workspace.state.moduleSettings
+        return [modules.selectionInfo.isVisible, modules.imagePreview.isVisible, modules.hexViewer.isVisible,
+                modules.textEditor.isVisible, modules.markdownViewer.isVisible].count(where: { $0 })
+    }
+
+    /// The finder area and the module area are split by a draggable divider, like the panes.
+    /// The module area's share of the width is remembered; 0 means the modules' ideal width.
     private var paneArea: some View {
-        HStack(spacing: 0) {
-            PaneGridView()
-                .frame(minWidth: ModulePanelLayout.paneMinimumWidth,
-                       maxWidth: .infinity,
-                       maxHeight: .infinity)
+        GeometryReader { proxy in
+            let total = proxy.size.width
+            let count = visibleModuleCount
+            let moduleWidth = ModulePanelLayout.moduleAreaWidth(total: total, fraction: moduleAreaFraction, modules: count)
+            HStack(spacing: 0) {
+                PaneGridView()
+                    .frame(minWidth: ModulePanelLayout.paneMinimumWidth,
+                           maxWidth: .infinity,
+                           maxHeight: .infinity)
+                if count > 0 {
+                    DividerHandle(axis: .horizontal, ratio: Double(1 - moduleWidth / max(total, 1)), containerExtent: total,
+                                  changed: { ratio in
+                                      moduleAreaFraction = Double(ModulePanelLayout.moduleAreaWidth(
+                                          total: total, fraction: 1 - ratio, modules: count) / max(total, 1))
+                                  },
+                                  reset: { moduleAreaFraction = 0 })
+                        .frame(width: DividerMetrics.pointerHitThickness)
+                    HStack(spacing: 0) {
+                        modules
+                    }
+                    .frame(width: moduleWidth)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private var modules: some View {
             if workspace.state.moduleSettings.selectionInfo.isVisible {
-                Divider()
                 SelectionInfoModuleView()
             }
             if workspace.state.moduleSettings.imagePreview.isVisible {
@@ -153,7 +183,6 @@ struct ContentView: View {
                     workspace.updateModuleSettings { $0.markdownViewer.isVisible = false }
                 }
             }
-        }
     }
 
     private func modulePane(_ context: ModuleContext) -> PaneState? {

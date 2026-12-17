@@ -33,19 +33,17 @@ enum ModulePanelLayout {
     static var idealWidth: CGFloat { policy.idealWidth }
     static var maximumWidth: CGFloat { policy.maximumWidth }
 
-    static func normalizedPersistedWidth(_ width: CGFloat) -> CGFloat {
-        policy.clamp(width)
-    }
-
-    /// Deterministic allocation used by tests and by future split-view work.
-    /// The pane always keeps its minimum before a side module is expanded.
-    static func moduleWidth(
-        availableWidth: CGFloat,
-        preferredWidth: CGFloat = idealWidth,
-        dividerWidth: CGFloat = dividerWidth,
-        paneMinimumWidth: CGFloat = paneMinimumWidth
-    ) -> CGFloat {
-        let room = max(0, availableWidth - dividerWidth - paneMinimumWidth)
-        return min(policy.clamp(preferredWidth), room)
+    /// Width of the module area beside the panes. `fraction` is the remembered share of `total`
+    /// (0 for the modules' ideal width). The panes keep their minimum width, and each visible
+    /// module keeps its minimum when there is room for it.
+    static func moduleAreaWidth(total: CGFloat, fraction: Double, modules: Int,
+                                handleWidth: CGFloat = DividerMetrics.pointerHitThickness) -> CGFloat {
+        guard modules > 0, total.isFinite, total > 0 else { return 0 }
+        let dividers = CGFloat(modules - 1) * dividerWidth
+        let minimum = CGFloat(modules) * minimumWidth + dividers
+        let ideal = CGFloat(modules) * idealWidth + dividers
+        let maximum = max(0, total - paneMinimumWidth - handleWidth)
+        let wanted = fraction > 0 && fraction.isFinite ? CGFloat(fraction) * total : ideal
+        return min(maximum, max(minimum, wanted))
     }
 }

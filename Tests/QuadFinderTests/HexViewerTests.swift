@@ -105,25 +105,20 @@ struct HexViewerTests {
         #expect(large.ascii > wide.ascii)
     }
 
-    @Test func sideModuleNeverConsumesThePaneGrid() {
-        let available: CGFloat = 520
-        let width = ModulePanelLayout.moduleWidth(availableWidth: available)
-        #expect(width == 320)
-        #expect(available - width - 1 >= 180)
-        #expect(width <= ModulePanelLayout.maximumWidth)
+    @Test func moduleAreaStartsAtTheIdealWidthAndKeepsThePaneMinimum() {
+        let handle = DividerMetrics.pointerHitThickness
+        #expect(ModulePanelLayout.moduleAreaWidth(total: 2_000, fraction: 0, modules: 1) == ModulePanelLayout.idealWidth)
+        #expect(ModulePanelLayout.moduleAreaWidth(total: 2_000, fraction: 0, modules: 2) == 2 * ModulePanelLayout.idealWidth + 1)
+        // A narrow window shrinks the modules before the panes lose their minimum width.
+        #expect(ModulePanelLayout.moduleAreaWidth(total: 360, fraction: 0, modules: 1) == 360 - 180 - handle)
     }
 
-    @Test func sideModuleShrinksBeforeHidingPaneInANarrowWindow() {
-        let available: CGFloat = 360
-        let width = ModulePanelLayout.moduleWidth(availableWidth: available)
-        #expect(width == 179)
-        #expect(available - width - 1 == 180)
-    }
-
-    @Test func sideModuleHasAFiniteMaximumInAWideWindow() {
-        let width = ModulePanelLayout.moduleWidth(availableWidth: 2_000)
-        #expect(width == ModulePanelLayout.idealWidth)
-        #expect(ModulePanelLayout.maximumWidth.isFinite)
+    @Test func moduleAreaFollowsTheDraggedShareWithinItsLimits() {
+        #expect(ModulePanelLayout.moduleAreaWidth(total: 2_000, fraction: 0.5, modules: 1) == 1_000)
+        #expect(ModulePanelLayout.moduleAreaWidth(total: 2_000, fraction: 0.01, modules: 1) == ModulePanelLayout.minimumWidth)
+        #expect(ModulePanelLayout.moduleAreaWidth(total: 2_000, fraction: 0.99, modules: 1)
+                == 2_000 - ModulePanelLayout.paneMinimumWidth - DividerMetrics.pointerHitThickness)
+        #expect(ModulePanelLayout.moduleAreaWidth(total: 2_000, fraction: 0.5, modules: 0) == 0)
     }
 
     @Test func readsBoundedPagesAndReportsNextOffset() async throws {

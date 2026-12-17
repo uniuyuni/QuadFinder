@@ -212,7 +212,7 @@ struct MarkdownViewerModule: View {
             }
         }
         .padding(10)
-        .frame(minWidth: width.minimumWidth, idealWidth: width.idealWidth, maxWidth: width.maximumWidth,
+        .frame(minWidth: width.minimumWidth, idealWidth: width.idealWidth, maxWidth: .infinity,
                maxHeight: .infinity, alignment: .topLeading)
         .task(id: key) {
             await loading.load(key)

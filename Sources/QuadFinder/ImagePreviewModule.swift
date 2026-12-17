@@ -191,7 +191,7 @@ struct ImagePreviewModuleView: View {
         .padding(10)
         .frame(minWidth: ModulePanelLayout.imagePolicy.minimumWidth,
                idealWidth: ModulePanelLayout.imagePolicy.idealWidth,
-               maxWidth: ModulePanelLayout.imagePolicy.maximumWidth,
+               maxWidth: .infinity,
                alignment: .topLeading)
         .background(.regularMaterial)
     }
