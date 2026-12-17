@@ -1,4 +1,6 @@
 import AppKit
+import Combine
+@preconcurrency import QuickLookUI
 import SwiftUI
 
 @MainActor
@@ -46,6 +48,8 @@ final class DiskUsageWindow: NSWindow, NSWindowDelegate {
     let model: DiskUsageWindowModel
     private let sizeDefaults: UserDefaults
     private let onClose: () -> Void
+    private var keyMonitor: Any?
+    private var selectionObserver: AnyCancellable?
 
     init(model: DiskUsageWindowModel, sizeDefaults: UserDefaults = .standard, onClose: @escaping () -> Void) {
         self.model = model
@@ -63,6 +67,40 @@ final class DiskUsageWindow: NSWindow, NSWindowDelegate {
         // Installing the hosting controller also sets the window's size.
         setContentSize(size)
         delegate = self
+        installQuickLook()
+    }
+
+    /// Space toggles Quick Look for the selected row, as in the panes. The monitor also sees the
+    /// key while the Quick Look panel opened from this window is key, so Space closes it again.
+    private func installQuickLook() {
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let consumed = MainActor.assumeIsolated { self?.handleQuickLookKey(event) ?? false }
+            return consumed ? nil : event
+        }
+        selectionObserver = model.$selected.dropFirst().sink { [weak self] entry in
+            guard let self, self.ownsQuickLook else { return }
+            QuickLookPresenter.shared.reloadSelection(entry.map { [$0.url] } ?? [])
+        }
+    }
+
+    private var ownsQuickLook = false
+
+    private func handleQuickLookKey(_ event: NSEvent) -> Bool {
+        let fromPanel = event.window is QLPreviewPanel && ownsQuickLook && QuickLookPresenter.shared.isVisible
+        guard event.keyCode == 49, !event.isARepeat,
+              event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
+              fromPanel || (event.window === self && attachedSheet == nil &&
+                            !AppCommandRouting.isTextInput(firstResponder)) else { return false }
+        if QuickLookPresenter.shared.isVisible {
+            QuickLookPresenter.shared.close()
+            ownsQuickLook = false
+        } else if let entry = model.selected, !entry.isScope {
+            ownsQuickLook = true
+            QuickLookPresenter.shared.preview([entry.url])
+        } else {
+            return false
+        }
+        return true
     }
 
     private static func restoredSize(from defaults: UserDefaults) -> NSSize {
@@ -124,6 +162,10 @@ final class DiskUsageWindow: NSWindow, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        if let keyMonitor { NSEvent.removeMonitor(keyMonitor) }
+        keyMonitor = nil
+        selectionObserver = nil
+        if ownsQuickLook, QuickLookPresenter.shared.isVisible { QuickLookPresenter.shared.close() }
         saveSize()
         model.savePreviews()
         model.cancelReads()
@@ -201,6 +243,10 @@ private struct DiskUsageView: View {
                     }
                 }
             }
+            Toggle(L10n.tr("クローンを1回だけ数える"), isOn: $model.countsClonesOnce)
+                .toggleStyle(.checkbox)
+                .help(L10n.tr("APFS のクローンが共有するデータを、2個目以降のクローンでは数えません。変更すると再集計します。"))
+                .disabled(!model.isOnline || model.isBusy)
             Button { model.start() } label: {
                 Label(L10n.tr("再集計"), systemImage: "arrow.clockwise").labelStyle(.iconOnly)
             }

@@ -212,34 +212,63 @@ struct DiskUsageSize: Equatable, Codable, Sendable {
         left.errors += right.errors
     }
 
-    static func regularFile(_ url: URL) -> Self {
-        // Request the data length and allocation for all forks in a single filesystem call.
+    /// Measures one file. With `clones`, an APFS clone whose clone group was already counted adds
+    /// only its private (unshared) blocks, so data shared by clones is counted once per scan.
+    static func regularFile(_ url: URL, clones: inout Set<UInt64>?) -> Self {
+        // Request the data length and allocation for all forks, and the clone details, in one call.
         var attributes = attrlist()
         attributes.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
         attributes.commonattr = UInt32(ATTR_CMN_RETURNED_ATTRS)
         let fields = UInt32(ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH)
         attributes.fileattr = fields
-        // Darwin packs a length, the returned attribute bitmap, then the two 64-bit values.
-        var buffer = (UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0))
-        let size = url.withUnsafeFileSystemRepresentation { path -> Self? in
+        // With FSOPT_ATTR_CMN_EXTENDED the fork word selects ATTR_CMNEXT_PRIVATESIZE, _CLONEID, _CLONE_REFCNT.
+        let cloneFields: UInt32 = 0x08 | 0x100 | 0x1000
+        let options = UInt32(FSOPT_NOFOLLOW)
+        let wantsClones = clones != nil
+        if wantsClones { attributes.forkattr = cloneFields }
+        // Darwin packs a length, the returned attribute bitmap, the two 64-bit sizes, then the clone
+        // values in bit order: private size (64-bit), clone id (64-bit), clone reference count (32-bit).
+        var buffer = (UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0), UInt64(0))
+        let measured = url.withUnsafeFileSystemRepresentation { path -> (Self, clone: (UInt64, Int64)?)? in
             guard let path else { return nil }
             return withUnsafeMutableBytes(of: &buffer) { bytes in
-                guard getattrlist(path, &attributes, bytes.baseAddress, bytes.count, UInt32(FSOPT_NOFOLLOW)) == 0,
-                      bytes.loadUnaligned(fromByteOffset: 0, as: UInt32.self) == UInt32(bytes.count),
+                let expected = wantsClones ? 60 : 40
+                guard getattrlist(path, &attributes, bytes.baseAddress, bytes.count,
+                                  options | (wantsClones ? 0x20 : 0)) == 0,
+                      bytes.loadUnaligned(fromByteOffset: 0, as: UInt32.self) >= UInt32(40),
                       bytes.loadUnaligned(fromByteOffset: 16, as: UInt32.self) & fields == fields else { return nil }
                 let allocated = bytes.loadUnaligned(fromByteOffset: 24, as: Int64.self)
                 let logical = bytes.loadUnaligned(fromByteOffset: 32, as: Int64.self)
                 guard allocated >= 0, logical >= 0 else { return nil }
-                return Self(allocated: allocated, logical: logical, measured: 1)
+                var clone: (UInt64, Int64)?
+                if wantsClones, bytes.loadUnaligned(fromByteOffset: 0, as: UInt32.self) >= UInt32(expected),
+                   bytes.loadUnaligned(fromByteOffset: 20, as: UInt32.self) & cloneFields == cloneFields {
+                    let privateSize = bytes.loadUnaligned(fromByteOffset: 40, as: Int64.self)
+                    let cloneID = bytes.loadUnaligned(fromByteOffset: 48, as: UInt64.self)
+                    let references = bytes.loadUnaligned(fromByteOffset: 56, as: UInt32.self)
+                    if references > 1, privateSize >= 0, privateSize < allocated { clone = (cloneID, privateSize) }
+                }
+                return (Self(allocated: allocated, logical: logical, measured: 1), clone)
             }
         }
-        if let size { return size }
+        if let (measuredSize, clone) = measured {
+            var size = measuredSize
+            if let (cloneID, privateSize) = clone, clones?.insert(cloneID).inserted == false {
+                size.allocated = privateSize
+            }
+            return size
+        }
         guard let values = try? url.resourceValues(forKeys: [.totalFileAllocatedSizeKey, .fileSizeKey]) else {
             return Self(errors: 1)
         }
         return Self(allocated: Int64(values.totalFileAllocatedSize ?? 0), logical: Int64(values.fileSize ?? 0),
                     measured: values.totalFileAllocatedSize == nil ? 0 : 1,
                     errors: values.totalFileAllocatedSize == nil || values.fileSize == nil ? 1 : 0)
+    }
+
+    static func regularFile(_ url: URL) -> Self {
+        var clones: Set<UInt64>?
+        return regularFile(url, clones: &clones)
     }
 }
 
@@ -329,8 +358,11 @@ enum DiskUsageInventory {
                      inspecting: ((URL) -> Void)? = nil,
                      prioritized: ((_ accepts: (URL) -> Bool) -> URL?)? = nil,
                      measuredDirectories: (([URL: DiskUsageObject]) -> Void)? = nil,
+                     countsClonesOnce: Bool = false,
                      progress: (([URL: Progress]) -> Void)? = nil) throws -> Totals {
         try scope.verify()
+        // Clone groups already counted in this scan; nil counts every clone in full.
+        var clones: Set<UInt64>? = countsClonesOnce ? [] : nil
         var results: [URL: ScanTotal] = [:]
         // Folders measured ahead of their turn; the traversal reuses their totals when it gets there.
         var prescanned: Set<URL> = []
@@ -407,7 +439,7 @@ enum DiskUsageInventory {
                             }
                         }
                     } else if info.isRegular {
-                        active[frame].total.size += .regularFile(url)
+                        active[frame].total.size += .regularFile(url, clones: &clones)
                         let known = active[frame].total.size
                         if progress != nil, known.measured > 0, known.measured.isMultiple(of: 512) {
                             changes[folder.url] = Progress(size: known, isPartial: true, identity: identity)
@@ -494,7 +526,10 @@ enum DiskUsageInventory {
     }
 
     static func updating(scope: DiskUsageScope, previous: Totals, changed: [URL],
-                         inspecting: ((URL) -> Void)? = nil) throws -> Totals {
+                         inspecting: ((URL) -> Void)? = nil, countsClonesOnce: Bool = false) throws -> Totals {
+        func scan(scope: DiskUsageScope, directory: URL? = nil, inspecting: ((URL) -> Void)?) throws -> Totals {
+            try Self.scan(scope: scope, directory: directory, inspecting: inspecting, countsClonesOnce: countsClonesOnce)
+        }
         let original = previous.filter { scope.contains($0.key) }
         guard original[scope.root] != nil else { return try scan(scope: scope, inspecting: inspecting) }
         var current = original

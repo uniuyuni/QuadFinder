@@ -17,6 +17,8 @@ struct DiskUsagePreview: Codable, Equatable, Sendable {
     let identity: DiskUsageObject
     let measuredAt: Date
     let size: DiskUsageSize
+    /// Whether clone-shared data was counted once; nil for caches written before the option existed.
+    var countsClonesOnce: Bool? = nil
 }
 
 @MainActor

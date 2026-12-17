@@ -29,6 +29,17 @@ final class DiskUsageWindowModel: ObservableObject {
     @Published private(set) var capacity: Int64?
     @Published var operationError: String?
     @Published var displaysHolding = false
+    /// Counts data shared by APFS clones once instead of once per clone (on by default).
+    @Published var countsClonesOnce: Bool {
+        didSet {
+            guard countsClonesOnce != oldValue else { return }
+            settings.set(countsClonesOnce, forKey: Self.countsClonesOnceKey)
+            previews = [:]
+            start()
+        }
+    }
+    static let countsClonesOnceKey = "diskUsageCountsClonesOnce"
+    private let settings: UserDefaults
     @Published private var listings: [URL: [DiskUsageEntry]] = [:]
     @Published private var listingErrors: [URL: String] = [:]
 
@@ -48,8 +59,11 @@ final class DiskUsageWindowModel: ObservableObject {
     private var priorityRequest = OSAllocatedUnfairLock<URL?>(initialState: nil)
     private let recordTrash: @MainActor (HistoryStep) -> Void
 
-    init(target: DiskUsageTarget, previewCache: DiskUsagePreviewCache = .shared, recordTrash: @escaping @MainActor (HistoryStep) -> Void) {
+    init(target: DiskUsageTarget, previewCache: DiskUsagePreviewCache = .shared, settings: UserDefaults = .standard,
+         recordTrash: @escaping @MainActor (HistoryStep) -> Void) {
         self.target = target
+        self.settings = settings
+        countsClonesOnce = settings.object(forKey: Self.countsClonesOnceKey) as? Bool ?? true
         self.previewCache = previewCache
         self.recordTrash = recordTrash
         configureRoot(openData: true)
@@ -89,7 +103,9 @@ final class DiskUsageWindowModel: ObservableObject {
               totals[entry.url] == nil || isIncomplete(entry),
               listingErrors[entry.url] == nil,
               entry.isScope || freshListings.contains(entry.url.deletingLastPathComponent().path) else { return nil }
-        return DiskUsagePreviewCache.matching(entry, in: previews)
+        guard let cached = DiskUsagePreviewCache.matching(entry, in: previews),
+              (cached.countsClonesOnce ?? false) == countsClonesOnce else { return nil }
+        return cached
     }
 
     private func orderedForDisplay(_ entries: [DiskUsageEntry]) -> [DiskUsageEntry] {
@@ -114,7 +130,8 @@ final class DiskUsageWindowModel: ObservableObject {
                       live.errors == 0 || live.measured > 0,
                       let identity = measuredDirectories[entry.url],
                       identity == (entry.isScope ? scope.rootObject : entry.metadata?.object) else { return }
-                rows[entry.url.path] = DiskUsagePreview(identity: identity, measuredAt: measuredAt, size: live)
+                rows[entry.url.path] = DiskUsagePreview(identity: identity, measuredAt: measuredAt, size: live,
+                                                        countsClonesOnce: countsClonesOnce)
             }
             add(root)
             let recent = expanded.reversed().filter { $0.scope.root == scope.root && !$0.isScope }
@@ -150,6 +167,7 @@ final class DiskUsageWindowModel: ObservableObject {
         priorityRequest = priority
         let token = generation
         let target = target
+        let countsClonesOnce = countsClonesOnce
         let keys = Set(target.scopes.compactMap(DiskUsagePreviewKey.init))
         previewTask = Task { [weak self, previewCache] in
             let loaded = await previewCache.load(for: keys)
@@ -183,7 +201,8 @@ final class DiskUsageWindowModel: ObservableObject {
                     if let affected = changesByScope[scope.root] {
                         inspecting(scope.root)
                         values = try DiskUsageInventory.updating(scope: scope, previous: previous,
-                                                                 changed: affected, inspecting: inspecting)
+                                                                 changed: affected, inspecting: inspecting,
+                                                                 countsClonesOnce: countsClonesOnce)
                     } else if previous[scope.root] != nil {
                         continue
                     } else {
@@ -196,6 +215,7 @@ final class DiskUsageWindowModel: ObservableObject {
                             return url
                         },
                                                              measuredDirectories: { identities = $0 },
+                                                             countsClonesOnce: countsClonesOnce,
                                                              progress: { [weak self] changes in
                             step += 1
                             let ordinal = step

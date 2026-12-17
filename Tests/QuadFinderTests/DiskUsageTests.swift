@@ -45,6 +45,34 @@ final class DiskUsageTests: XCTestCase {
         }
     }
 
+    func testClonesCountSharedDataOnceWhenRequested() throws {
+        try withVolume { scope, _ in
+            let original = scope.root.appendingPathComponent("original")
+            let folder = scope.root.appendingPathComponent("Clones", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let clone = folder.appendingPathComponent("clone")
+            try Data(repeating: 7, count: 262_144).write(to: original)
+            // clonefile(2) needs APFS; the temporary directory is on the startup volume.
+            guard clonefile(original.path, clone.path, 0) == 0 else { throw XCTSkip("clonefile unavailable: \(errno)") }
+            let single = DiskUsageSize.regularFile(original).allocated
+            XCTAssertGreaterThan(single, 0)
+
+            let full = try DiskUsageInventory.scan(scope: scope)
+            XCTAssertEqual(full[scope.root]?.allocated, single * 2)
+            let once = try DiskUsageInventory.scan(scope: scope, countsClonesOnce: true)
+            XCTAssertEqual(once[scope.root]?.allocated, single)
+            XCTAssertEqual(once[scope.root]?.logical, full[scope.root]?.logical)
+
+            // A partly rewritten clone gets its own clone id and a reference count of 1. Telling its shared
+            // blocks apart would need the physical extents (opening every file), so it is counted in full.
+            let handle = try FileHandle(forWritingTo: clone)
+            try handle.write(contentsOf: Data(repeating: 9, count: 4_096))
+            try handle.close()
+            XCTAssertEqual(try DiskUsageInventory.scan(scope: scope, countsClonesOnce: true)[scope.root]?.allocated,
+                           single * 2)
+        }
+    }
+
     func testInspectionReportsFolderBeforeResultsAndIdentifiesExcludedRows() throws {
         try withVolume { scope, holding in
             let folder = scope.root.appendingPathComponent("Documents", isDirectory: true)
