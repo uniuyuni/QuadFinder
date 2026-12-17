@@ -23,6 +23,9 @@ struct PathBreadcrumbView: View {
     @State private var dragged = false
     @State private var contentWidth: CGFloat = 0
     @State private var visibleWidth: CGFloat = 0
+    /// Crumbs scrolled out of view; clipping hides them but does not stop them taking clicks.
+    @State private var hiddenCrumbs: Set<Int> = []
+    private static let clipSpace = "PathBreadcrumbClip"
 
     private var overflow: CGFloat { max(0, contentWidth - visibleWidth) }
 
@@ -49,12 +52,22 @@ struct PathBreadcrumbView: View {
                             NSPasteboard.general.setString(component.1.path(percentEncoded: false), forType: .string)
                         }
                     }
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        let frame = proxy.frame(in: .named(Self.clipSpace))
+                        let width = proxy.bounds(of: .named(Self.clipSpace))?.width ?? .infinity
+                        return frame.minX < -1 || frame.maxX > width + 1
+                    } action: { hidden in
+                        if hidden { hiddenCrumbs.insert(index) } else { hiddenCrumbs.remove(index) }
+                    }
+                    .allowsHitTesting(!hiddenCrumbs.contains(index))
             }
         }
         .fixedSize()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
         .offset(x: shift - overflow)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // minWidth 0: the path's full width must not become the pane header's minimum width.
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .coordinateSpace(name: Self.clipSpace)
         .contentShape(Rectangle())
         .clipped()
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { visibleWidth = $0 }
