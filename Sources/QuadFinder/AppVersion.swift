@@ -3,8 +3,8 @@ import AppKit
 /// Single source of truth for development builds. Distribution builds may
 /// override these values with MARKETING_VERSION/CURRENT_PROJECT_VERSION.
 enum AppVersion {
-    static let marketing = "1.12.0"
-    static let build = "43"
+    static let marketing = "1.13.0"
+    static let build = "44"
 
     static var display: String { L10n.format("バージョン %@（%@）", marketing, build) }
 

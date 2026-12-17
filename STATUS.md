@@ -1,6 +1,6 @@
 # QuadFinder の状態
 
-2026年12月7日更新。QuadFinder 1.12.0（ビルド43）は、Swift 6・SwiftUI・AppKit で実装した macOS 14 以降向けのファイルマネージャーです。最大4ペインを扱います。開発版とアプリバンドルのバージョンは `Sources/QuadFinder/AppVersion.swift` で管理します。
+2026年12月18日更新。QuadFinder 1.13.0（ビルド44）は、Swift 6・SwiftUI・AppKit で実装した macOS 14 以降向けのファイルマネージャーです。最大4ペインを扱います。開発版とアプリバンドルのバージョンは `Sources/QuadFinder/AppVersion.swift` で管理します。
 
 ## 実装
 
@@ -33,6 +33,8 @@
 
 ## 検証
 
+- 1.13.0（44）：うにさんの9項目（12月18日）。ブランチ `claude/project-thread-4srabx`（1.12.0（43）の `claude/project-thread-luvp33` から分岐、main 未マージ）。試用版は [dist/QuadFinder-1.13.0.app](dist/QuadFinder-1.13.0.app)（ad-hoc 署名確認）。`swift test --no-parallel` で全343件＋XCTest 20件成功。[作業記録](status/user-list-2026-12-18.md)
+
 - 1.11.0（39）は macOS 15.8.3 の Prototype 検証コピーで SwiftPM の全330件が直列実行で成功した。ペイン内検索、中止・再検索、IME の変換確定、結果の同一性照合、ペインセット適用による終了を検証した。試用版は [dist/QuadFinder-1.11.0.app](dist/QuadFinder-1.11.0.app)。ad-hoc 署名とバージョンを確認済み。試用版での手動操作は未確認。[作業記録と検証ログ](status/pane-file-search.md)
 - 1.10.1（38）は macOS 15.8.3 の Prototype 検証コピーでビルドし、`pixi run swift test -j 6 --no-parallel` で全320件が成功した。ドラッグ途中の修飾キー変更、受け入れ操作の制限、ドロップ時の操作とドラッグセッションの照合を自動テストで確認した。ログは `/Users/uniuyuni/Prototype/quadfinder-pane-fixes.LjfmCL/final-verification.log`。実機でのカーソルバッジと表示形式メニューの目視確認は未実施。
 
@@ -52,5 +54,7 @@
 - 2026年12月6日：ディスク使用量の起動ディスクでの移動不可、集計中の移動、選択フォルダの優先集計、⌘・⌘⌥ドラッグの回帰、「空のファイルを作る」を対応。⌘⌥ドラッグはエイリアス作成に変更。.app 内に資源バンドルが無くても `.build` を探しに行かず起動するようにした。全338件成功。リムーバブルのゴミ箱消失は BlueHarvest が原因で、ユーザーが設定を変えて解決。[作業記録](status/disk-usage-view.md#不具合7件の対応1120)
 
 ## 設計中
+
+- Git GUI（TortoiseGit 参考）：[設計案](docs/git-gui-design.md) はうにさんの確認待ち。実装は未着手。
 
 - ディスク使用量の差分集計は、イベント履歴と走査範囲の整合性を実機で確認してから導入を判断する。[第2段階の条件](docs/disk-usage-cache-review.md#第2段階で読み直す範囲を減らす条件)
