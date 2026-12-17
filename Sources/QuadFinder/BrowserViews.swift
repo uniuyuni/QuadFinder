@@ -16,30 +16,101 @@ struct PathBreadcrumbView: View {
         }
     }
 
+    /// How far the path is moved right from its trailing-aligned position (0 shows the current folder).
+    @State private var shift: CGFloat = 0
+    @State private var dragStartShift: CGFloat?
+    /// Set while a drag scrolls the path, so releasing the mouse over a folder does not open it.
+    @State private var dragged = false
+    @State private var contentWidth: CGFloat = 0
+    @State private var visibleWidth: CGFloat = 0
+
+    private var overflow: CGFloat { max(0, contentWidth - visibleWidth) }
+
+    private func scroll(to value: CGFloat) {
+        shift = min(overflow, max(0, value))
+    }
+
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 2) {
-                ForEach(Array(components.enumerated()), id: \.offset) { index, component in
-                    if index > 0 {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    Button(component.0) { navigate(component.1) }
-                        .buttonStyle(.plain)
-                        .font(.callout)
-                        .lineLimit(1)
-                        .contextMenu {
-                            Button(L10n.tr("この場所へ移動")) { navigate(component.1) }
-                            Button(L10n.tr("パスをコピー")) {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString(component.1.path(percentEncoded: false), forType: .string)
-                            }
-                        }
+        HStack(spacing: 2) {
+            ForEach(Array(components.enumerated()), id: \.offset) { index, component in
+                if index > 0 {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                 }
+                Button(component.0) { if !dragged { navigate(component.1) } }
+                    .buttonStyle(.plain)
+                    .font(.callout)
+                    .lineLimit(1)
+                    .contextMenu {
+                        Button(L10n.tr("この場所へ移動")) { navigate(component.1) }
+                        Button(L10n.tr("パスをコピー")) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(component.1.path(percentEncoded: false), forType: .string)
+                        }
+                    }
             }
         }
+        .fixedSize()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { contentWidth = $0 }
+        .offset(x: shift - overflow)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .clipped()
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { visibleWidth = $0 }
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { value in
+                    if dragStartShift == nil { dragStartShift = shift }
+                    dragged = true
+                    scroll(to: (dragStartShift ?? 0) + value.translation.width)
+                }
+                .onEnded { _ in
+                    dragStartShift = nil
+                    // The button action of this same mouse-up runs first; clear the flag after it.
+                    DispatchQueue.main.async { dragged = false }
+                }
+        )
+        .background(HorizontalWheelReader { delta in scroll(to: shift + delta) })
+        .onChange(of: url) { _, _ in shift = 0 }
         .help(url.path(percentEncoded: false))
+    }
+}
+
+/// Passes horizontal (or plain vertical) wheel and trackpad scrolling over the view to `scrolled`.
+private struct HorizontalWheelReader: NSViewRepresentable {
+    let scrolled: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> WheelView { WheelView() }
+
+    func updateNSView(_ view: WheelView, context: Context) { view.scrolled = scrolled }
+
+    final class WheelView: NSView {
+        var scrolled: ((CGFloat) -> Void)?
+        private var monitor: Any?
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private func consume(_ event: NSEvent) -> Bool {
+            guard let window, event.window === window,
+                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return false }
+            let horizontal = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY)
+            let delta = horizontal ? event.scrollingDeltaX : event.scrollingDeltaY
+            guard delta != 0 else { return false }
+            scrolled?(event.hasPreciseScrollingDeltas ? delta : delta * 10)
+            return true
+        }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                let consumed = MainActor.assumeIsolated { self?.consume(event) ?? false }
+                return consumed ? nil : event
+            }
+        }
     }
 }
 
