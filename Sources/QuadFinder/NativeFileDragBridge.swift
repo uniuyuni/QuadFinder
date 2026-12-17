@@ -150,7 +150,16 @@ struct NativeFileDropSession {
             return []
         }
         validated = NativeValidatedDrop(sourceURLs: urls, targetDirectory: target, intent: FinderDropIntent(operation))
-        return operation
+        return Self.reportedOperation(operation, allowed: allowed)
+    }
+
+    /// AppKit drops the drag when the destination answers with an operation outside the narrowed
+    /// mask, so a Command move (mask `.generic`) is answered with `.generic`. The intent recorded
+    /// in `validated` still says move or link.
+    nonisolated static func reportedOperation(_ operation: NSDragOperation, allowed: NSDragOperation) -> NSDragOperation {
+        if operation.isEmpty || allowed.contains(operation) { return operation }
+        if allowed.contains(.generic) { return .generic }
+        return [NSDragOperation.copy, .link, .move].first(where: allowed.contains) ?? operation
     }
 
     /// `allowed` is the source's mask as AppKit narrows it by the held keys

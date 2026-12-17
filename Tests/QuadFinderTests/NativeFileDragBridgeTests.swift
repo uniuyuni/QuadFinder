@@ -114,6 +114,21 @@ struct NativeFileDragBridgeTests {
                                                        modifiers: [.option]) == .copy)
     }
 
+    /// Answering `.move` to a Command-narrowed `.generic` mask makes AppKit refuse the drop.
+    @Test @MainActor func commandMoveAnswersWithinTheNarrowedMask() {
+        let source = URL(fileURLWithPath: "/tmp/source")
+        let target = URL(fileURLWithPath: "/tmp/target", isDirectory: true)
+        var drop = NativeFileDropSession()
+        let mask = NativeFileDragOperationPolicy.mask(isInsideApplication: true)
+        #expect(drop.propose(sequence: 1, urls: [source], target: target,
+                             allowed: mask.intersection(.generic), modifiers: [.command]) == .generic)
+        #expect(drop.accept(sequence: 1, urls: [source])?.intent == .move)
+        #expect(drop.propose(sequence: 2, urls: [source], target: target,
+                             allowed: mask.intersection(.generic), modifiers: [.command, .option]) == .generic)
+        #expect(drop.accept(sequence: 2, urls: [source])?.intent == .link)
+        #expect(NativeFileDropSession.reportedOperation(.link, allowed: .copy) == .copy)
+    }
+
     @Test func operationMatchesWhatTheSourceAllows() {
         #expect(NativeFileDropSession.offeredOperation(.move, allowed: .copy, modifiers: []) == .copy)
         #expect(NativeFileDropSession.offeredOperation(.move, allowed: .copy, modifiers: [.command]) == [])
