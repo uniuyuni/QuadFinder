@@ -205,7 +205,7 @@ struct ContentView: View {
                 .environmentObject(workspace)
                 .frame(width: 36, height: 32)
                 .zIndex(100)
-                .help(L10n.tr("ここへドラッグしてゴミ箱に入れる"))
+                .help(L10n.tr("クリックでゴミ箱を表示、ここへドラッグしてゴミ箱に入れる"))
             Menu {
                 Toggle(L10n.tr("選択情報"), isOn: Binding(
                     get: { workspace.state.moduleSettings.selectionInfo.isVisible },

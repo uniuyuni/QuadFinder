@@ -558,3 +558,5 @@
 "「%@」のオリジナルの項目が見つかりません。" = "The original item for “%@” can’t be found.";
 "クローンを1回だけ数える" = "Count clones once";
 "APFS のクローンが共有するデータを、2個目以降のクローンでは数えません。変更すると再集計します。" = "Data shared by APFS clones is counted only for the first clone found. Changing this scans again.";
+"ゴミ箱を表示できません" = "Cannot show the Trash";
+"クリックでゴミ箱を表示、ここへドラッグしてゴミ箱に入れる" = "Click to show the Trash; drag items here to move them to the Trash";

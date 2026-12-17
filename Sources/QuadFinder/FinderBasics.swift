@@ -264,6 +264,18 @@ extension WorkspaceStore {
         QuickLookPresenter.shared.preview(pane.selectedURLs.sorted { $0.path < $1.path })
     }
 
+    /// Opens, in the active pane, the Trash of the device holding the folder that pane shows.
+    func showTrashForActivePane() {
+        guard let pane = activePane else { return }
+        do {
+            let trash = try FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+                                                    appropriateFor: pane.currentURL, create: false)
+            navigate(paneID: pane.id, to: trash)
+        } catch {
+            report(L10n.tr("ゴミ箱を表示できません"), error: error)
+        }
+    }
+
     func moveSelectionToTrash() {
         guard !isActivePaneSearching else { return }
         guard let pane = activePane else { return }
@@ -636,6 +648,7 @@ struct TrashDropTargetView: NSViewRepresentable {
                 workspace.trashImmediately(urls, accessBookmark: bookmark)
             }
         }
+        view.onClick = { workspace.showTrashForActivePane() }
         return view
     }
 
@@ -644,6 +657,7 @@ struct TrashDropTargetView: NSViewRepresentable {
 
 final class TrashDropNSView: NSView {
     var onDrop: (([URL], UUID?) -> Void)?
+    var onClick: (() -> Void)?
     private let internalType = NSPasteboard.PasteboardType("com.quadfinder.pane-item")
     private var targeted = false { didSet { needsDisplay = true } }
 
@@ -659,6 +673,12 @@ final class TrashDropNSView: NSView {
         dirtyRect.fill()
         let image = NSImage(systemSymbolName: targeted ? "trash.fill" : "trash", accessibilityDescription: L10n.tr("ゴミ箱"))
         image?.draw(in: bounds.insetBy(dx: 5, dy: 5))
+    }
+
+    override func mouseDown(with event: NSEvent) {}
+
+    override func mouseUp(with event: NSEvent) {
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
