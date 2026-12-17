@@ -4,6 +4,8 @@ import SwiftUI
 /// Finder-style icon browser. AppKit exclusively owns selection, click/drag
 /// disambiguation, pasteboard production and drop negotiation.
 struct NativeFileCollectionView: NSViewRepresentable {
+    /// Rows are redrawn with fresh Git marks when a repository's status changes.
+    @ObservedObject var gitStatus = GitStatusStore.shared
     let paneID: UUID
     let currentDirectory: URL
     let items: [FileItem]
@@ -240,6 +242,7 @@ struct NativeFileCollectionView: NSViewRepresentable {
         text.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(background); view.addSubview(image); view.addSubview(text)
         imageView = image; textField = text
+        _ = GitBadgeView.install(on: image, scale: 0.4)
         tagDots.install(in: view, centeredOn: image.centerYAnchor)
         NSLayoutConstraint.activate([
             background.leadingAnchor.constraint(equalTo: view.leadingAnchor), background.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -253,6 +256,7 @@ struct NativeFileCollectionView: NSViewRepresentable {
 
     func configure(item: FileItem, dimmed: Bool, visibleFinderTagColors: Set<FinderTagColor> = FinderTagColor.all) {
         imageView?.image = NSWorkspace.shared.icon(forFile: item.url.path)
+        GitBadgeView.badge(on: imageView)?.configure(GitStatusStore.shared.state(for: item.url))
         textField?.stringValue = item.name
         view.alphaValue = dimmed ? 0.5 : 1
         view.toolTip = item.url.path

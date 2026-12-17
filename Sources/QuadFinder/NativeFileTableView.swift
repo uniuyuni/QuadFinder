@@ -32,6 +32,8 @@ enum NativeFileMetadataText {
 /// A Finder-style browser whose selection and drag session are both owned by
 /// NSTableView.  Do not add SwiftUI gestures or event monitors around this view.
 struct NativeFileTableView: NSViewRepresentable {
+    /// Rows are redrawn with fresh Git marks when a repository's status changes.
+    @ObservedObject var gitStatus = GitStatusStore.shared
     let paneID: UUID
     let currentDirectory: URL
     let items: [FileItem]
@@ -113,6 +115,7 @@ struct NativeFileTableView: NSViewRepresentable {
             let cell = (tableView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView) ?? makeCell(id, kind: kind)
             if kind == .name {
                 cell.imageView?.image = NSWorkspace.shared.icon(forFile: item.url.path)
+                GitBadgeView.badge(on: cell.imageView)?.configure(GitStatusStore.shared.state(for: item.url))
                 cell.subviews.compactMap { $0 as? FinderTagDotsView }.first?
                     .configure(item.finderTagColors, visibleColors: parent.visibleFinderTagColors)
                 cell.constraints.first { $0.identifier == "FileIconInset" }?.constant =
@@ -139,6 +142,7 @@ struct NativeFileTableView: NSViewRepresentable {
             if kind == .name {
                 let image = NSImageView(); image.translatesAutoresizingMaskIntoConstraints = false; image.imageScaling = .scaleProportionallyUpOrDown
                 cell.imageView = image; cell.addSubview(image)
+                _ = GitBadgeView.install(on: image)
                 let inset = image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4)
                 inset.identifier = "FileIconInset"
                 NSLayoutConstraint.activate([inset, image.centerYAnchor.constraint(equalTo: cell.centerYAnchor), image.widthAnchor.constraint(equalToConstant: 14), image.heightAnchor.constraint(equalToConstant: 14), text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5)])

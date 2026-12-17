@@ -58,6 +58,8 @@ final class GitStatusStore: ObservableObject {
     private var refreshing: Set<URL> = []
     private var stale: Set<URL> = []
     private var observer: AnyCancellable?
+    /// Work-tree roots already looked up, by folder path (nil: not in a repository).
+    private var roots: [String: URL?] = [:]
     let git: GitService
 
     init(git: GitService = GitService()) {
@@ -65,7 +67,10 @@ final class GitStatusStore: ObservableObject {
         observer = NotificationCenter.default.publisher(for: .quadFinderDirectoryDidChange)
             .compactMap { $0.object as? URL }
             .sink { [weak self] directory in
-                MainActor.assumeIsolated { self?.invalidate(containing: directory) }
+                MainActor.assumeIsolated {
+                    self?.roots.removeAll() // `git init` or a removed .git changes where repositories are
+                    self?.invalidate(containing: directory)
+                }
             }
     }
 
@@ -85,6 +90,19 @@ final class GitStatusStore: ObservableObject {
         guard let root = Self.workTreeRoot(for: url) else { return nil }
         if statuses[root] == nil || stale.contains(root) { refresh(root) }
         return statuses[root]
+    }
+
+    /// The badge state for one row: its own state, or for a folder the most urgent state inside it.
+    func state(for url: URL) -> GitFileState? {
+        let folder = url.deletingLastPathComponent().standardizedFileURL.path
+        let root: URL?
+        if let cached = roots[folder] { root = cached } else {
+            root = Self.workTreeRoot(for: url)
+            roots[folder] = root
+        }
+        guard let root else { return nil }
+        if statuses[root] == nil || stale.contains(root) { refresh(root) }
+        return statuses[root]?.state(for: url)
     }
 
     func refresh(_ root: URL) {
@@ -155,6 +173,60 @@ struct GitContextMenuSection: View {
                     Button(model.title(action)) { perform(action) }
                 }
             }
+        }
+    }
+}
+
+/// TortoiseGit-style mark on the lower right of a file icon. Clean files show none.
+final class GitBadgeView: NSImageView {
+    @MainActor
+    static func install(on icon: NSImageView, scale: CGFloat = 0.6) -> GitBadgeView {
+        let badge = GitBadgeView()
+        badge.translatesAutoresizingMaskIntoConstraints = false
+        badge.imageScaling = .scaleProportionallyUpOrDown
+        badge.isHidden = true
+        icon.addSubview(badge)
+        NSLayoutConstraint.activate([
+            badge.trailingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 2),
+            badge.bottomAnchor.constraint(equalTo: icon.bottomAnchor, constant: 2),
+            badge.widthAnchor.constraint(equalTo: icon.widthAnchor, multiplier: scale),
+            badge.heightAnchor.constraint(equalTo: badge.widthAnchor)
+        ])
+        return badge
+    }
+
+    @MainActor
+    static func badge(on icon: NSImageView?) -> GitBadgeView? {
+        icon?.subviews.compactMap { $0 as? GitBadgeView }.first
+    }
+
+    func configure(_ state: GitFileState?) {
+        guard let state else {
+            isHidden = true
+            return
+        }
+        let (symbol, color): (String, NSColor) = switch state {
+        case .conflicted: ("exclamationmark.triangle.fill", .systemOrange)
+        case .modified: ("exclamationmark.circle.fill", .systemRed)
+        case .deleted: ("minus.circle.fill", .systemRed)
+        case .renamed: ("arrow.right.circle.fill", .systemPurple)
+        case .added: ("plus.circle.fill", .systemBlue)
+        case .untracked: ("questionmark.circle.fill", .systemGray)
+        }
+        let configuration = NSImage.SymbolConfiguration(paletteColors: [.white, color])
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
+        toolTip = GitBadgeView.label(state)
+        isHidden = false
+    }
+
+    static func label(_ state: GitFileState) -> String {
+        switch state {
+        case .conflicted: L10n.tr("Git: 競合")
+        case .modified: L10n.tr("Git: 変更あり")
+        case .deleted: L10n.tr("Git: 削除")
+        case .renamed: L10n.tr("Git: 名前変更")
+        case .added: L10n.tr("Git: 追加")
+        case .untracked: L10n.tr("Git: 管理外")
         }
     }
 }

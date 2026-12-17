@@ -5,6 +5,8 @@ import SwiftUI
 /// one NSOutlineView. The rows are already flattened by TreeBrowserModel so an
 /// asynchronous expansion can reload without manufacturing unstable node IDs.
 struct NativeTreeOutlineView: NSViewRepresentable {
+    /// Rows are redrawn with fresh Git marks when a repository's status changes.
+    @ObservedObject var gitStatus = GitStatusStore.shared
     let paneID: UUID
     let currentDirectory: URL
     let rows: [TreeRow]
@@ -80,7 +82,10 @@ struct NativeTreeOutlineView: NSViewRepresentable {
             guard let kind = tableColumn.flatMap({ NativeFileColumn(rawValue: $0.identifier.rawValue) }) else { return nil }
             let id = NSUserInterfaceItemIdentifier("TreeCell.\(kind.rawValue)")
             let cell = (outlineView.makeView(withIdentifier: id, owner: nil) as? NSTableCellView) ?? makeCell(id, kind: kind)
-            if kind == .name { cell.imageView?.image = NSWorkspace.shared.icon(forFile: row.item.url.path) }
+            if kind == .name {
+                cell.imageView?.image = NSWorkspace.shared.icon(forFile: row.item.url.path)
+                GitBadgeView.badge(on: cell.imageView)?.configure(GitStatusStore.shared.state(for: row.item.url))
+            }
             cell.textField?.stringValue = text(for: row.item, column: kind)
             cell.textField?.toolTip = row.item.url.path
             let gutter = parent.visibleFinderTagColors.isEmpty ? 0 : FinderTagDotsView.gutterWidth
@@ -115,6 +120,7 @@ struct NativeTreeOutlineView: NSViewRepresentable {
                 let button = NSButton(image: NSImage(systemSymbolName: "chevron.right", accessibilityDescription: nil)!, target: self, action: #selector(toggleRow(_:)))
                 button.isBordered = false; button.tag = 91; button.frame = NSRect(x: 2, y: 2, width: 14, height: 14); cell.addSubview(button)
                 let image = NSImageView(); image.translatesAutoresizingMaskIntoConstraints = false; cell.imageView = image; cell.addSubview(image)
+                _ = GitBadgeView.install(on: image)
                 let indent = image.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 20); indent.identifier = "TreeIndent"
                 NSLayoutConstraint.activate([indent, image.centerYAnchor.constraint(equalTo: cell.centerYAnchor), image.widthAnchor.constraint(equalToConstant: 14), image.heightAnchor.constraint(equalToConstant: 14), text.leadingAnchor.constraint(equalTo: image.trailingAnchor, constant: 5)])
                 FinderTagDotsView().install(in: cell, centeredOn: cell.centerYAnchor)
