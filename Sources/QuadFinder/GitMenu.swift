@@ -88,7 +88,7 @@ final class GitStatusStore: ObservableObject {
     /// The cached status for the repository holding `url`; starts a refresh when there is none yet.
     func status(for url: URL) -> GitRepositoryStatus? {
         guard let root = Self.workTreeRoot(for: url) else { return nil }
-        if statuses[root] == nil || stale.contains(root) { refresh(root) }
+        if statuses[root] == nil, !refreshing.contains(root) { refresh(root) }
         return statuses[root]
     }
 
@@ -101,7 +101,7 @@ final class GitStatusStore: ObservableObject {
             roots[folder] = root
         }
         guard let root else { return nil }
-        if statuses[root] == nil || stale.contains(root) { refresh(root) }
+        if statuses[root] == nil, !refreshing.contains(root) { refresh(root) }
         return statuses[root]?.state(for: url)
     }
 
