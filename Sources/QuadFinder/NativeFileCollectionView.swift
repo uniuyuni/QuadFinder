@@ -144,6 +144,11 @@ struct NativeFileCollectionView: NSViewRepresentable {
                 configuration.openWith(command.applicationURL, clicked, parent.selection)
                 return
             }
+            if let command = sender.representedObject as? GitMenuCommand,
+               let clicked = contextClickedURL, let configuration = parent.contextMenu {
+                configuration.performGit(command.action, clicked, parent.selection)
+                return
+            }
             guard let raw = sender.representedObject as? String,
                   let action = FinderContextAction(rawValue: raw),
                   let clicked = contextClickedURL,

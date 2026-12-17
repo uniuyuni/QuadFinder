@@ -8,10 +8,12 @@ enum GitFileState: String, Sendable, Equatable {
     /// When a folder holds several states, the most urgent one is shown for it.
     var priority: Int {
         switch self {
-        case .conflicted: 5
-        case .modified, .deleted, .renamed: 4
-        case .added: 3
-        case .untracked: 2
+        case .conflicted: 6
+        case .modified: 5
+        case .deleted: 4
+        case .renamed: 3
+        case .added: 2
+        case .untracked: 1
         }
     }
 }
@@ -21,6 +23,8 @@ struct GitRepositoryStatus: Sendable, Equatable {
     let branch: String?
     /// Paths relative to `root`, as git prints them (directories of untracked trees end in "/").
     let states: [String: GitFileState]
+    /// For renamed or copied paths, the path they came from.
+    var renamedFrom: [String: String] = [:]
 
     /// The state of `url`, or for a folder the most urgent state of anything inside it.
     func state(for url: URL) -> GitFileState? {
@@ -33,6 +37,7 @@ struct GitRepositoryStatus: Sendable, Equatable {
     static func parse(porcelainV2 data: Data, root: URL) -> Self {
         var branch: String?
         var states: [String: GitFileState] = [:]
+        var renamedFrom: [String: String] = [:]
         var fields = data.split(separator: 0, omittingEmptySubsequences: true).makeIterator()
         while let raw = fields.next() {
             let line = String(decoding: raw, as: UTF8.self)
@@ -53,13 +58,16 @@ struct GitRepositoryStatus: Sendable, Equatable {
                 let columns = rest.split(separator: " ", maxSplits: fixed, omittingEmptySubsequences: false)
                 guard columns.count == fixed + 1 else { continue }
                 let xy = Array(columns[0])
-                states[String(columns[fixed])] = parts[0] == "u" ? .conflicted : Self.state(xy)
-                if parts[0] == "2" { _ = fields.next() } // the original path of a rename or copy
+                let path = String(columns[fixed])
+                states[path] = parts[0] == "u" ? .conflicted : Self.state(xy)
+                if parts[0] == "2", let original = fields.next() { // the original path of a rename or copy
+                    renamedFrom[path] = String(decoding: original, as: UTF8.self)
+                }
             default:
                 continue
             }
         }
-        return Self(root: root, branch: branch, states: states)
+        return Self(root: root, branch: branch, states: states, renamedFrom: renamedFrom)
     }
 
     private static func state(_ xy: [Character]) -> GitFileState {
@@ -118,6 +126,44 @@ struct GitService: Sendable {
         return result
     }
 
+    /// Runs git and passes its combined output to `output` as it arrives (for pull, push and clone).
+    /// Cancelling the calling task stops git. Returns git's exit status.
+    func stream(_ arguments: [String], in directory: URL,
+                output: @escaping @Sendable (String) -> Void) async throws -> Int32 {
+        final class Running: @unchecked Sendable { let process = Process() }
+        let running = Running()
+        let process = running.process
+        process.executableURL = executable
+        process.arguments = arguments
+        process.currentDirectoryURL = directory
+        process.environment = Self.environment
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        pipe.fileHandleForReading.readabilityHandler = { handle in
+            let data = handle.availableData
+            if !data.isEmpty { output(String(decoding: data, as: UTF8.self)) }
+        }
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Int32, Error>) in
+                process.terminationHandler = { finished in
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    let rest = pipe.fileHandleForReading.readDataToEndOfFile()
+                    if !rest.isEmpty { output(String(decoding: rest, as: UTF8.self)) }
+                    continuation.resume(returning: finished.terminationStatus)
+                }
+                do { try process.run() } catch {
+                    process.terminationHandler = nil
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    continuation.resume(throwing: GitError.launch(error.localizedDescription))
+                }
+            }
+        } onCancel: {
+            if running.process.isRunning { running.process.terminate() }
+        }
+    }
+
     /// The top folder of the work tree holding `directory`, or nil outside a repository.
     func repositoryRoot(for directory: URL) async -> URL? {
         guard let result = try? await run(["rev-parse", "--show-toplevel"], in: directory, check: false),
@@ -147,14 +193,18 @@ struct GitService: Sendable {
         return path.hasPrefix(prefix) ? String(path.dropFirst(prefix.count)) : nil
     }
 
+    private static var environment: [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["GIT_TERMINAL_PROMPT"] = "0" // never wait for a password at a terminal
+        environment["LC_ALL"] = "C"              // output that is parsed stays in English
+        return environment
+    }
+
     private static func runSynchronously(executable: URL, arguments: [String], directory: URL) throws -> GitCommandResult {
         let process = Process()
         process.executableURL = executable
         process.arguments = arguments
         process.currentDirectoryURL = directory
-        var environment = ProcessInfo.processInfo.environment
-        environment["GIT_TERMINAL_PROMPT"] = "0"
-        environment["LC_ALL"] = "C"
         process.environment = environment
         let output = Pipe()
         let errors = Pipe()

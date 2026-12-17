@@ -525,6 +525,11 @@ struct PaneView: View {
             openWith: { applicationURL, clicked, selection in
                 let urls = Array(PaneSelectionPolicy.contextTargets(clicked: clicked, selection: selection))
                 open(urls: urls, with: applicationURL)
+            },
+            currentDirectory: pane.currentURL,
+            performGit: { action, clicked, selection in
+                let urls = Array(PaneSelectionPolicy.contextTargets(clicked: clicked, selection: selection)).sorted { $0.path < $1.path }
+                GitActionController.shared.perform(action, targets: urls, directory: pane.currentURL)
             }
         )
     }
@@ -585,6 +590,9 @@ struct PaneView: View {
             onPresented: {
                 workspace.activate(paneID)
                 workspace.setSelection(Set(urls), in: paneID)
+            },
+            git: GitContextMenuSection(targets: urls, directory: pane.currentURL) { action in
+                GitActionController.shared.perform(action, targets: urls, directory: pane.currentURL)
             }
         )
     }

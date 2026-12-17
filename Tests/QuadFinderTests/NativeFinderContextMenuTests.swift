@@ -18,7 +18,8 @@ struct NativeFinderContextMenuTests {
             model: { _, _ in FinderContextActionModel(context: FinderContext(
                 selectedURLs: [url], clickedURL: url, currentDirectory: directory,
                 otherPaneCount: 0, clipboardContainsFiles: false)) },
-            perform: { _, _, _ in }, openWith: { _, _, _ in }
+            perform: { _, _, _ in }, openWith: { _, _, _ in },
+            currentDirectory: FileManager.default.temporaryDirectory, performGit: { _, _, _ in }
         )
         let menu = makeNativeFinderContextMenu(clickedURL: url, selection: [url],
             configuration: configuration, target: target, action: #selector(Target.invoke(_:)))
@@ -40,12 +41,34 @@ struct NativeFinderContextMenuTests {
             model: { clicked, selection in FinderContextActionModel(context: FinderContext(
                 selectedURLs: Array(selection), clickedURL: clicked, currentDirectory: package.deletingLastPathComponent(),
                 otherPaneCount: 0, clipboardContainsFiles: false)) },
-            perform: { _, _, _ in }, openWith: { _, _, _ in }
+            perform: { _, _, _ in }, openWith: { _, _, _ in },
+            currentDirectory: FileManager.default.temporaryDirectory, performGit: { _, _, _ in }
         )
         let menu = makeNativeFinderContextMenu(clickedURL: package, selection: [package],
             configuration: configuration, target: target, action: #selector(Target.invoke(_:)))
         let commands = menu.items.map { $0.representedObject as? String }
         let packageIndex = try #require(commands.firstIndex(of: FinderContextAction.showPackageContents.rawValue))
         #expect(commands.dropFirst(packageIndex + 1).first == FinderContextAction.getInfo.rawValue)
+    }
+
+    @Test @MainActor func gitGroupSitsRightAboveTrash() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory.appendingPathComponent(".git"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("file.txt")
+        try Data("x".utf8).write(to: url)
+        let configuration = NativeFinderContextMenuConfiguration(
+            model: { _, _ in FinderContextActionModel(context: FinderContext(
+                selectedURLs: [url], clickedURL: url, currentDirectory: directory,
+                otherPaneCount: 0, clipboardContainsFiles: false)) },
+            perform: { _, _, _ in }, openWith: { _, _, _ in },
+            currentDirectory: directory, performGit: { _, _, _ in }
+        )
+        let menu = makeNativeFinderContextMenu(clickedURL: url, selection: [url],
+            configuration: configuration, target: Target(), action: #selector(Target.invoke(_:)))
+        let titles = menu.items.map(\.title)
+        let git = try #require(titles.firstIndex(of: "Git"))
+        #expect(titles[git - 1].hasPrefix("Git コミット…"))
+        #expect(menu.items[git + 1].isSeparatorItem && titles[git + 2] == "ゴミ箱に入れる")
     }
 }

@@ -4,6 +4,8 @@ struct NativeFinderContextMenuConfiguration {
     let model: (_ clickedURL: URL, _ selection: Set<URL>) -> FinderContextActionModel
     let perform: (_ action: FinderContextAction, _ clickedURL: URL, _ selection: Set<URL>) -> Void
     let openWith: (_ applicationURL: URL?, _ clickedURL: URL, _ selection: Set<URL>) -> Void
+    let currentDirectory: URL
+    let performGit: (_ action: GitAction, _ clickedURL: URL, _ selection: Set<URL>) -> Void
 }
 
 final class NativeOpenWithCommand: NSObject {
@@ -30,6 +32,10 @@ func makeNativeFinderContextMenu(
     ]
     for (groupIndex, group) in groups.enumerated() {
         if groupIndex > 0 { menu.addItem(.separator()) }
+        if groupIndex == groups.count - 1 {
+            menu.addGitItems(targets: targets, directory: configuration.currentDirectory, target: target, action: action)
+            menu.addItem(.separator())
+        }
         for (title, finderAction) in group {
             let enabled = model.isEnabled(finderAction)
             if [.showPackageContents, .showOriginal].contains(finderAction), !enabled { continue }

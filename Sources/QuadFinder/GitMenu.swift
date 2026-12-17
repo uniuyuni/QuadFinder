@@ -1,0 +1,160 @@
+import AppKit
+import Combine
+import SwiftUI
+
+enum GitAction: String, Sendable, CaseIterable {
+    case commit, diff, pull, fetch, push, add, revert, log, switchBranch, createBranch, createRepository, clone
+
+    var title: String {
+        switch self {
+        case .commit: L10n.tr("Git コミット…")
+        case .diff: L10n.tr("Git 差分")
+        case .pull: L10n.tr("プル")
+        case .fetch: L10n.tr("フェッチ")
+        case .push: L10n.tr("プッシュ")
+        case .add: L10n.tr("追加")
+        case .revert: L10n.tr("元に戻す…")
+        case .log: L10n.tr("ログを表示")
+        case .switchBranch: L10n.tr("ブランチの切り替え…")
+        case .createBranch: L10n.tr("ブランチの作成…")
+        case .createRepository: L10n.tr("ここにリポジトリを作成…")
+        case .clone: L10n.tr("クローン…")
+        }
+    }
+}
+
+/// The Git group of a context menu: items shown outside the submenu, then the submenu's sections.
+/// Items that do not apply are left out, not disabled.
+struct GitMenuModel: Equatable {
+    var topLevel: [GitAction]
+    var submenu: [[GitAction]]
+    var branch: String?
+
+    static func make(repository: Bool, status: GitRepositoryStatus?, targets: [URL]) -> Self {
+        guard repository else { return Self(topLevel: [], submenu: [[.createRepository, .clone]], branch: nil) }
+        let states = targets.map { status?.state(for: $0) }
+        let singleFile = targets.count == 1 && !targets[0].hasDirectoryPath
+        var top: [GitAction] = [.commit]
+        if singleFile, let state = states.first ?? nil, state != .untracked { top.append(.diff) }
+        var changes: [GitAction] = []
+        if states.contains(.untracked) { changes.append(.add) }
+        if states.contains(where: { $0 != nil && $0 != .untracked }) { changes.append(.revert) }
+        let sections = [[.pull, .fetch, .push], changes, [.log, .switchBranch, .createBranch]].filter { !$0.isEmpty }
+        return Self(topLevel: top, submenu: sections, branch: status?.branch)
+    }
+
+    func title(_ action: GitAction) -> String {
+        if action == .commit, let branch { return L10n.format("Git コミット…（%@）", branch) }
+        return action.title
+    }
+}
+
+/// Caches `git status` per repository for the panes and menus, refreshing in the background.
+@MainActor
+final class GitStatusStore: ObservableObject {
+    static let shared = GitStatusStore()
+
+    @Published private(set) var statuses: [URL: GitRepositoryStatus] = [:]
+    private var refreshing: Set<URL> = []
+    private var stale: Set<URL> = []
+    private var observer: AnyCancellable?
+    let git: GitService
+
+    init(git: GitService = GitService()) {
+        self.git = git
+        observer = NotificationCenter.default.publisher(for: .quadFinderDirectoryDidChange)
+            .compactMap { $0.object as? URL }
+            .sink { [weak self] directory in
+                MainActor.assumeIsolated { self?.invalidate(containing: directory) }
+            }
+    }
+
+    /// The top of the work tree holding `url`, found from the `.git` entry without running git.
+    nonisolated static func workTreeRoot(for url: URL) -> URL? {
+        var directory = url.hasDirectoryPath ? url.standardizedFileURL : url.standardizedFileURL.deletingLastPathComponent()
+        while true {
+            if FileManager.default.fileExists(atPath: directory.appendingPathComponent(".git").path) { return directory }
+            // deletingLastPathComponent() of "/" gives "/../", so stop at the root by its path.
+            guard directory.path != "/" else { return nil }
+            directory = directory.deletingLastPathComponent().standardizedFileURL
+        }
+    }
+
+    /// The cached status for the repository holding `url`; starts a refresh when there is none yet.
+    func status(for url: URL) -> GitRepositoryStatus? {
+        guard let root = Self.workTreeRoot(for: url) else { return nil }
+        if statuses[root] == nil || stale.contains(root) { refresh(root) }
+        return statuses[root]
+    }
+
+    func refresh(_ root: URL) {
+        guard refreshing.insert(root).inserted else { stale.insert(root); return }
+        stale.remove(root)
+        Task { [git] in
+            let status = try? await git.status(of: root)
+            refreshing.remove(root)
+            if let status { statuses[root] = status } else { statuses.removeValue(forKey: root) }
+            if stale.contains(root) { refresh(root) }
+        }
+    }
+
+    func invalidate(containing directory: URL) {
+        guard let root = Self.workTreeRoot(for: directory), statuses[root] != nil else { return }
+        refresh(root)
+    }
+}
+
+extension NSMenu {
+    /// Adds the Git group for `targets` (or the shown folder when nothing is selected).
+    @MainActor
+    func addGitItems(targets: [URL], directory: URL, target: AnyObject, action: Selector) {
+        let anchor = targets.first ?? directory
+        let root = GitStatusStore.workTreeRoot(for: anchor)
+        let model = GitMenuModel.make(repository: root != nil, status: GitStatusStore.shared.status(for: anchor),
+                                      targets: targets)
+        func item(_ gitAction: GitAction) -> NSMenuItem {
+            let item = NSMenuItem(title: model.title(gitAction), action: action, keyEquivalent: "")
+            item.target = target
+            item.representedObject = GitMenuCommand(gitAction)
+            return item
+        }
+        model.topLevel.forEach { addItem(item($0)) }
+        let parent = NSMenuItem(title: "Git", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "Git")
+        for (index, section) in model.submenu.enumerated() {
+            if index > 0 { submenu.addItem(.separator()) }
+            section.forEach { submenu.addItem(item($0)) }
+        }
+        parent.submenu = submenu
+        addItem(parent)
+    }
+}
+
+final class GitMenuCommand: NSObject {
+    let action: GitAction
+    init(_ action: GitAction) { self.action = action }
+}
+
+/// The same Git group for SwiftUI context menus (the pane background).
+struct GitContextMenuSection: View {
+    let targets: [URL]
+    let directory: URL
+    let perform: (GitAction) -> Void
+
+    var body: some View {
+        let anchor = targets.first ?? directory
+        let model = GitMenuModel.make(repository: GitStatusStore.workTreeRoot(for: anchor) != nil,
+                                      status: GitStatusStore.shared.status(for: anchor), targets: targets)
+        ForEach(model.topLevel, id: \.self) { action in
+            Button(model.title(action)) { perform(action) }
+        }
+        Menu("Git") {
+            ForEach(Array(model.submenu.enumerated()), id: \.offset) { index, section in
+                if index > 0 { Divider() }
+                ForEach(section, id: \.self) { action in
+                    Button(model.title(action)) { perform(action) }
+                }
+            }
+        }
+    }
+}

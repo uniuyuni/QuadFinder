@@ -6,6 +6,7 @@ struct FinderContextMenuView: View {
     let perform: (FinderContextAction) -> Void
     let openInPane: (UUID) -> Void
     var onPresented: () -> Void = {}
+    var git: GitContextMenuSection?
 
     var body: some View {
         Button(L10n.tr("開く")) { perform(.open) }
@@ -41,6 +42,10 @@ struct FinderContextMenuView: View {
         Button(L10n.tr("Finderに表示")) { perform(.revealInFinder) }.disabled(!model.isEnabled(.revealInFinder))
         Button(L10n.tr("圧縮")) { perform(.compress) }.disabled(!model.isEnabled(.compress))
         Divider()
+        if let git {
+            git
+            Divider()
+        }
         Button(L10n.tr("ゴミ箱に入れる"), role: .destructive) { perform(.trash) }
             .disabled(!model.isEnabled(.trash))
     }
