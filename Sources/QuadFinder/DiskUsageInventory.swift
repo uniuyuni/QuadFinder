@@ -527,6 +527,8 @@ enum DiskUsageInventory {
 
     static func updating(scope: DiskUsageScope, previous: Totals, changed: [URL],
                          inspecting: ((URL) -> Void)? = nil, countsClonesOnce: Bool = false) throws -> Totals {
+        // shortcut: a refreshed folder starts with no counted clone groups, so a group that also has a
+        // member outside it is counted in full there until the next full scan.
         func scan(scope: DiskUsageScope, directory: URL? = nil, inspecting: ((URL) -> Void)?) throws -> Totals {
             try Self.scan(scope: scope, directory: directory, inspecting: inspecting, countsClonesOnce: countsClonesOnce)
         }
