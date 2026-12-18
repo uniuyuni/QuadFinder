@@ -314,6 +314,19 @@ struct FinderInteractionModelTests {
         #expect(affected == [FileURLIdentity.canonical(left)])
     }
 
+    /// git writes .git/index and lock files on its own; reloading on them looped with the Git status.
+    @Test @MainActor func writesInsideGitFolderDoNotReloadThePane() throws {
+        let root = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = root.appendingPathComponent(".git", isDirectory: true)
+        #expect(DirectoryMonitoringCenter.affectedRoots(
+            observed: [root], eventPaths: [git.appendingPathComponent("index.lock"), git.appendingPathComponent("refs/heads/main")]
+        ).isEmpty)
+        #expect(DirectoryMonitoringCenter.affectedRoots(observed: [root], eventPaths: [git]) == [FileURLIdentity.canonical(root)])
+        #expect(DirectoryMonitoringCenter.affectedRoots(observed: [git], eventPaths: [git.appendingPathComponent("index")])
+                == [FileURLIdentity.canonical(git)])
+    }
+
     @Test @MainActor func continuousEventsDoNotStarveTheFinalDirectorySnapshot() async throws {
         let directory = try temporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directory) }

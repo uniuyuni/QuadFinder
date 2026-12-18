@@ -517,8 +517,16 @@ final class DirectoryMonitoringCenter {
 
     static func affectedRoots(observed: Set<URL>, eventPaths: [URL]) -> Set<URL> {
         Set(observed.map(FileURLIdentity.canonical).filter { root in
-            eventPaths.contains(where: { FileURLIdentity.contains(root, $0) })
+            eventPaths.contains(where: { FileURLIdentity.contains(root, $0) && !insideGitDirectory($0, below: root) })
         })
+    }
+
+    /// Writes inside a repository's .git folder (git status, fetch, other Git tools) never change
+    /// what a pane lists, and reloading on them made the pane and the Git status refresh each other forever.
+    private static func insideGitDirectory(_ path: URL, below root: URL) -> Bool {
+        // The .git entry itself still counts (it appears in the listing); only what is inside it is ignored.
+        FileURLIdentity.canonical(path).pathComponents
+            .dropFirst(FileURLIdentity.canonical(root).pathComponents.count).dropLast().contains(".git")
     }
 
     private func stopEventStream() {

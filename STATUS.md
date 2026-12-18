@@ -1,6 +1,6 @@
 # QuadFinder の状態
 
-2026年12月18日更新。QuadFinder 1.14.0（ビルド45）は、Swift 6・SwiftUI・AppKit で実装した macOS 14 以降向けのファイルマネージャーです。最大4ペインを扱います。開発版とアプリバンドルのバージョンは `Sources/QuadFinder/AppVersion.swift` で管理します。
+2026年12月18日更新。QuadFinder 1.14.1（ビルド46）は、Swift 6・SwiftUI・AppKit で実装した macOS 14 以降向けのファイルマネージャーです。最大4ペインを扱います。開発版とアプリバンドルのバージョンは `Sources/QuadFinder/AppVersion.swift` で管理します。
 
 ## 実装
 
@@ -32,6 +32,8 @@
 - Markdown はリンク先を張り替えたときにも更新する。開いていた文書の読み込みが遅れて完了しても新しい表示は置き換えない。Mermaid の辺数上限は記法エラーと区別して通知する。
 
 ## 検証
+
+- 1.14.1（46）：1.14.0 でペイン右上の読み込み表示が回り続けた不具合を修正。Git 状態の取得（`git status` が `.git/index` を書く）→ FSEvents → ペイン再読み込みと状態の再取得、が無限に繰り返していた。`.git` の中の変化ではペインを再読み込みせず、`GIT_OPTIONAL_LOCKS=0` で status が index を書かないようにした。試験版で `.git/index` が書き換わらないことを確認。試用版 [dist/QuadFinder-1.14.1.app](dist/QuadFinder-1.14.1.app)。
 
 - 1.14.0（45）：Git 機能の第1段階（TortoiseGit 参考）。右クリックに Git グループ、アイコンに状態バッジ。[設計書](docs/git-gui-design.md)。全353件＋XCTest 20件成功。試用版 [dist/QuadFinder-1.14.0.app](dist/QuadFinder-1.14.0.app)。メニューから開く画面は実機で未確認。
 

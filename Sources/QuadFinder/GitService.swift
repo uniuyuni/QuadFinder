@@ -197,6 +197,7 @@ struct GitService: Sendable {
         var environment = ProcessInfo.processInfo.environment
         environment["GIT_TERMINAL_PROMPT"] = "0" // never wait for a password at a terminal
         environment["LC_ALL"] = "C"              // output that is parsed stays in English
+        environment["GIT_OPTIONAL_LOCKS"] = "0"  // status must not rewrite .git/index in the background
         return environment
     }
 
