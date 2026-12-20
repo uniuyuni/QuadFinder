@@ -60,6 +60,8 @@ final class GitStatusStore: ObservableObject {
     private var observer: AnyCancellable?
     /// Work-tree roots already looked up, by folder path (nil: not in a repository).
     private var roots: [String: URL?] = [:]
+    /// Roots whose last `git status` failed; not asked again until something changes.
+    private var failed: Set<URL> = []
     let git: GitService
 
     init(git: GitService = GitService()) {
@@ -69,6 +71,7 @@ final class GitStatusStore: ObservableObject {
             .sink { [weak self] directory in
                 MainActor.assumeIsolated {
                     self?.roots.removeAll() // `git init` or a removed .git changes where repositories are
+                    self?.failed.removeAll()
                     self?.invalidate(containing: directory)
                 }
             }
@@ -88,37 +91,51 @@ final class GitStatusStore: ObservableObject {
     /// The cached status for the repository holding `url`; starts a refresh when there is none yet.
     func status(for url: URL) -> GitRepositoryStatus? {
         guard let root = Self.workTreeRoot(for: url) else { return nil }
-        if statuses[root] == nil, !refreshing.contains(root) { refresh(root) }
+        if needsRefresh(root) { refresh(root) }
         return statuses[root]
+    }
+
+    /// No status yet, none being read, and the last read did not fail.
+    private func needsRefresh(_ root: URL) -> Bool {
+        statuses[root] == nil && !refreshing.contains(root) && !failed.contains(root)
     }
 
     /// The badge state for one row: its own state, or for a folder the most urgent state inside it.
     func state(for url: URL) -> GitFileState? {
-        let folder = url.deletingLastPathComponent().standardizedFileURL.path
+        // The folder `workTreeRoot(for:)` starts from: the row itself when it is a folder.
+        let folder = (url.hasDirectoryPath ? url : url.deletingLastPathComponent()).standardizedFileURL.path
         let root: URL?
         if let cached = roots[folder] { root = cached } else {
             root = Self.workTreeRoot(for: url)
             roots[folder] = root
         }
         guard let root else { return nil }
-        if statuses[root] == nil, !refreshing.contains(root) { refresh(root) }
+        if needsRefresh(root) { refresh(root) }
         return statuses[root]?.state(for: url)
     }
 
     func refresh(_ root: URL) {
         guard refreshing.insert(root).inserted else { stale.insert(root); return }
         stale.remove(root)
+        failed.remove(root)
         Task { [git] in
             let status = try? await git.status(of: root)
             refreshing.remove(root)
-            if let status { statuses[root] = status } else { statuses.removeValue(forKey: root) }
+            if let status {
+                statuses[root] = status
+            } else {
+                failed.insert(root)
+                if statuses[root] != nil { statuses.removeValue(forKey: root) }
+            }
             if stale.contains(root) { refresh(root) }
         }
     }
 
     func invalidate(containing directory: URL) {
-        guard let root = Self.workTreeRoot(for: directory), statuses[root] != nil else { return }
-        refresh(root)
+        // The watcher reports symlink-resolved folders; the cache is keyed by the path the pane opened.
+        // The same repository can be open under two spellings (its real path and a link): refresh each.
+        guard let found = Self.workTreeRoot(for: URL(fileURLWithPath: directory.path, isDirectory: true)) else { return }
+        for root in statuses.keys.filter({ FileURLIdentity.isSame($0, found) }) { refresh(root) }
     }
 }
 

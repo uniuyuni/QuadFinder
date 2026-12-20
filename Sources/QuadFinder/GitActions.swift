@@ -147,8 +147,8 @@ final class GitActionController {
     private func switchBranch(root: URL) {
         Task {
             do {
-                let output = try await git.run(["branch", "--all", "--format=%(refname:short)"], in: root).text
-                let branches = output.split(separator: "\n").map(String.init).filter { !$0.hasSuffix("/HEAD") && $0 != "HEAD" }
+                let output = try await git.run(["branch", "--all", "--format=%(refname)"], in: root).text
+                let (branches, remotes) = GitBranchCommand.parse(refNames: output)
                 let status = try await git.status(of: root)
                 let picker = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 320, height: 26))
                 picker.addItems(withTitles: branches)
@@ -157,16 +157,12 @@ final class GitActionController {
                 let message = dirty ? L10n.tr("コミットしていない変更があります。切り替えると、変更は新しいブランチに持ち越されるか、競合する場合は切り替えが中止されます。") : ""
                 guard Self.ask(L10n.tr("ブランチの切り替え"), message, confirm: L10n.tr("切り替え"), accessory: picker),
                       let chosen = picker.titleOfSelectedItem, chosen != status.branch else { return }
-                runStreaming(L10n.tr("ブランチの切り替え"), GitBranchCommand.switching(to: chosen, remotes: Self.remotes(branches)),
+                runStreaming(L10n.tr("ブランチの切り替え"), GitBranchCommand.switching(to: chosen, remotes: remotes),
                              in: root)
             } catch {
                 Self.alert(L10n.tr("ブランチを取得できません"), error.localizedDescription)
             }
         }
-    }
-
-    private static func remotes(_ branches: [String]) -> Set<String> {
-        Set(branches.compactMap { $0.split(separator: "/", maxSplits: 1).count == 2 ? String($0.split(separator: "/")[0]) : nil })
     }
 
     private func createBranch(root: URL) {
@@ -187,6 +183,25 @@ final class GitActionController {
 }
 
 enum GitBranchCommand {
+    /// The picker's branch names and the remote names, from the full ref names `git branch --all` prints.
+    /// A remote's own HEAD (`refs/remotes/origin/HEAD`) is left out.
+    static func parse(refNames output: String) -> (branches: [String], remotes: Set<String>) {
+        var branches: [String] = []
+        var remotes: Set<String> = []
+        for line in output.split(separator: "\n").map(String.init) {
+            if line.hasPrefix("refs/heads/") {
+                branches.append(String(line.dropFirst("refs/heads/".count)))
+            } else if line.hasPrefix("refs/remotes/") {
+                let name = String(line.dropFirst("refs/remotes/".count))
+                if let slash = name.firstIndex(of: "/") { remotes.insert(String(name[..<slash])) }
+                if !name.hasSuffix("/HEAD") { branches.append(name) }
+            } else if line != "HEAD" {
+                branches.append(line)
+            }
+        }
+        return (branches, remotes)
+    }
+
     /// A local branch is switched to directly; `origin/name` creates or reuses the tracking branch `name`.
     static func switching(to branch: String, remotes: Set<String>) -> [String] {
         let parts = branch.split(separator: "/", maxSplits: 1)
@@ -444,10 +459,31 @@ final class GitCommitModel: ObservableObject {
         defer { busy = false }
         do {
             let status = try await git.status(of: root)
+            // Adding a conflicted file marks it resolved, conflict markers and all: resolving is the person's step.
+            let conflicted = included.filter { $0.state == .conflicted }.map(\.path)
+            if !conflicted.isEmpty {
+                self.error = L10n.format("競合が解決されていない項目はコミットできません。解決してステージしてからコミットしてください: %@",
+                                         conflicted.joined(separator: ", "))
+                return false
+            }
             let untracked = included.filter { $0.state == .untracked }.map(\.path)
-            if !untracked.isEmpty { _ = try await git.run(["add", "--"] + untracked, in: root) }
             let paths = included.flatMap { [$0.path] + (status.renamedFrom[$0.path].map { [$0] } ?? []) }
-            _ = try await git.run(["commit", "-q", "-m", message, "--"] + paths, in: root)
+            // Git refuses a commit limited to paths while a merge is in progress. There the checked paths are
+            // staged and the whole index is committed, so staged changes that are not checked must stop it.
+            let merging = try await git.run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], in: root, check: false).status == 0
+            if merging {
+                let staged = try await git.run(["diff", "--cached", "--name-only", "-z"], in: root).text
+                    .split(separator: "\0").map(String.init)
+                let skipped = staged.filter { !paths.contains($0) }
+                if !skipped.isEmpty {
+                    self.error = L10n.format("マージ中は、チェックされていないステージ済みの変更をコミットできません: %@",
+                                             skipped.joined(separator: ", "))
+                    return false
+                }
+            }
+            if !untracked.isEmpty { _ = try await git.run(["add", "--"] + untracked, in: root) }
+            if merging { _ = try await git.run(["add", "-A", "--"] + paths, in: root) }
+            _ = try await git.run(["commit", "-q", "-m", message] + (merging ? [] : ["--"] + paths), in: root)
             GitActionController.announce(root)
             return true
         } catch {

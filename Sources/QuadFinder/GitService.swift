@@ -30,6 +30,12 @@ struct GitRepositoryStatus: Sendable, Equatable {
     func state(for url: URL) -> GitFileState? {
         guard let relative = GitService.relativePath(of: url, in: root) else { return nil }
         if let state = states[relative] ?? states[relative + "/"] { return state }
+        // Git reports an untracked folder as one entry; everything inside it is untracked too.
+        var ancestor = relative
+        while let slash = ancestor.lastIndex(of: "/") {
+            ancestor = String(ancestor[..<slash])
+            if states[ancestor + "/"] == .untracked { return .untracked }
+        }
         let prefix = relative.isEmpty ? "" : relative + "/"
         return states.lazy.filter { $0.key.hasPrefix(prefix) }.map(\.value).max { $0.priority < $1.priority }
     }

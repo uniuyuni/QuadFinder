@@ -616,3 +616,5 @@
 "Git コミット" = "Git Commit";
 "元に戻せません" = "Cannot revert";
 "git %@ が失敗しました（%lld）\n%@" = "git %@ failed (%lld)\n%@";
+"マージ中は、チェックされていないステージ済みの変更をコミットできません: %@" = "During a merge, staged changes that are not checked cannot be committed: %@";
+"競合が解決されていない項目はコミットできません。解決してステージしてからコミットしてください: %@" = "Items with unresolved conflicts cannot be committed. Resolve and stage them first: %@";
