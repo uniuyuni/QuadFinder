@@ -359,3 +359,66 @@ import Testing
         #expect(menu.submenu.flatMap { $0 }.contains(.add))
     }
 }
+
+/// More gits at once than the machine has cores: 1.14.2 ran each git on Swift's shared thread pool and blocked its
+/// thread, so a folder holding eight repositories (on eight cores) stopped every async job in the app for good.
+@Suite(.serialized) @MainActor struct GitConcurrencyTests {
+    private var many: Int { ProcessInfo.processInfo.activeProcessorCount * 3 }
+
+    /// A fake `git` that takes `seconds` and then prints a clean status.
+    private func makeSlowGit(seconds: Double) throws -> (folder: URL, git: GitService) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let script = folder.appendingPathComponent("fakegit")
+        try Data("#!/bin/sh\nsleep \(seconds)\nprintf '# branch.head main\\0'\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return (folder, GitService(executable: script))
+    }
+
+    /// Polls on the main actor, which keeps running even when the shared pool is stuck.
+    private func wait(upTo seconds: Double, _ condition: () -> Bool) async {
+        let start = Date()
+        while !condition(), Date().timeIntervalSince(start) < seconds { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    @Test func aFolderHoldingManyRepositoriesGetsEveryStatus() async throws {
+        let (folder, git) = try makeSlowGit(seconds: 0.3)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var repositories: [URL] = []
+        for index in 0..<many {
+            let repository = folder.appendingPathComponent("repo\(index)", isDirectory: true)
+            try FileManager.default.createDirectory(at: repository.appendingPathComponent(".git"), withIntermediateDirectories: true)
+            repositories.append(repository)
+        }
+        let store = GitStatusStore(git: git)
+        for repository in repositories { _ = store.state(for: repository) } // what a pane does for its rows
+        await wait(upTo: 30) { store.statuses.count == many }
+        #expect(store.statuses.count == many)
+    }
+
+    @Test func manyGitsStartedAtOnceAllFinish() async throws {
+        let (folder, git) = try makeSlowGit(seconds: 0.3)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var finished = 0
+        for _ in 0..<many {
+            Task { if (try? await git.run(["status"], in: folder)) != nil { finished += 1 } }
+        }
+        await wait(upTo: 30) { finished == many }
+        #expect(finished == many)
+    }
+
+    @Test func slowGitsDoNotHoldUpOtherBackgroundWork() async throws {
+        let (folder, git) = try makeSlowGit(seconds: 1)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var finished = 0
+        for _ in 0..<many { Task { _ = try? await git.run(["status"], in: folder); finished += 1 } }
+        try await Task.sleep(for: .milliseconds(300)) // the gits are running now
+        var otherWorkDone = false
+        // Stands for a pane reading its folder, which runs at this priority (FinderInteractionModels.swift).
+        Task { otherWorkDone = await Task.detached(priority: .userInitiated) { true }.value }
+        await wait(upTo: 2) { otherWorkDone }
+        #expect(otherWorkDone)
+        #expect(finished < many) // the gits were still going while the other work finished
+        await wait(upTo: 60) { finished == many } // let them end before the fake git is removed
+    }
+}

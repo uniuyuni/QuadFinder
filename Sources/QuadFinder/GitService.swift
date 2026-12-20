@@ -120,11 +120,26 @@ struct GitService: Sendable {
             ?? Self.defaultExecutable
     }
 
+    /// A few gits at a time; the rest wait in line without holding a thread.
+    private static let commands: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "QuadFinder.git"
+        queue.maxConcurrentOperationCount = 4
+        queue.qualityOfService = .userInitiated
+        return queue
+    }()
+
     func run(_ arguments: [String], in directory: URL, check: Bool = true) async throws -> GitCommandResult {
         let executable = executable
-        let result = try await Task.detached(priority: .userInitiated) {
-            try Self.runSynchronously(executable: executable, arguments: arguments, directory: directory)
-        }.value
+        // git blocks its thread until it ends. On Swift's shared thread pool, as many gits as the machine has cores
+        // stopped every other async job in the app for good (panes included), so they run on their own queue.
+        let result = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<GitCommandResult, Error>) in
+            Self.commands.addOperation {
+                continuation.resume(with: Result {
+                    try Self.runSynchronously(executable: executable, arguments: arguments, directory: directory)
+                })
+            }
+        }
         if check, result.status != 0 {
             throw GitError.failed(arguments: arguments, status: result.status,
                                   message: result.errorOutput.trimmingCharacters(in: .whitespacesAndNewlines))
