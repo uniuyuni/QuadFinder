@@ -157,6 +157,9 @@ struct QuadFinderApp: App {
                 }
             }
         }
+        Settings {
+            QuadFinderSettingsView()
+        }
     }
 
     private var fileCommandsAllowed: Bool {

@@ -591,9 +591,9 @@ struct PaneView: View {
                 workspace.activate(paneID)
                 workspace.setSelection(Set(urls), in: paneID)
             },
-            git: GitContextMenuSection(targets: urls, directory: pane.currentURL) { action in
+            git: GitStatusStore.isEnabled ? GitContextMenuSection(targets: urls, directory: pane.currentURL) { action in
                 GitActionController.shared.perform(action, targets: urls, directory: pane.currentURL)
-            }
+            } : nil
         )
     }
 

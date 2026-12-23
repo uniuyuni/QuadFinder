@@ -33,8 +33,9 @@ func makeNativeFinderContextMenu(
     for (groupIndex, group) in groups.enumerated() {
         if groupIndex > 0 { menu.addItem(.separator()) }
         if groupIndex == groups.count - 1 {
-            menu.addGitItems(targets: targets, directory: configuration.currentDirectory, target: target, action: action)
-            menu.addItem(.separator())
+            if menu.addGitItems(targets: targets, directory: configuration.currentDirectory, target: target, action: action) {
+                menu.addItem(.separator())
+            }
         }
         for (title, finderAction) in group {
             let enabled = model.isEnabled(finderAction)

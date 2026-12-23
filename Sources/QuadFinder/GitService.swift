@@ -4,6 +4,8 @@ import os
 /// What `git status` reports for one path, reduced to what the panes show.
 enum GitFileState: String, Sendable, Equatable {
     case conflicted, modified, added, deleted, renamed, untracked
+    /// Tracked with nothing to commit (a folder: nothing inside to commit). Never stored in `states`.
+    case clean
 
     /// When a folder holds several states, the most urgent one is shown for it.
     var priority: Int {
@@ -14,6 +16,7 @@ enum GitFileState: String, Sendable, Equatable {
         case .renamed: 3
         case .added: 2
         case .untracked: 1
+        case .clean: 0
         }
     }
 }
@@ -25,25 +28,32 @@ struct GitRepositoryStatus: Sendable, Equatable {
     let states: [String: GitFileState]
     /// For renamed or copied paths, the path they came from.
     var renamedFrom: [String: String] = [:]
+    /// Ignored paths as git prints them (a whole ignored folder ends in "/").
+    var ignored: Set<String> = []
 
-    /// The state of `url`, or for a folder the most urgent state of anything inside it.
+    /// The state of `url`, or for a folder the most urgent state of anything inside it. Ignored paths
+    /// and the .git folder have none; anything else in the work tree without changes is `.clean`.
     func state(for url: URL) -> GitFileState? {
         guard let relative = GitService.relativePath(of: url, in: root) else { return nil }
         if let state = states[relative] ?? states[relative + "/"] { return state }
-        // Git reports an untracked folder as one entry; everything inside it is untracked too.
+        if ignored.contains(relative) || ignored.contains(relative + "/") { return nil }
+        if relative == ".git" || relative.hasPrefix(".git/") { return nil }
+        // Git reports an untracked or ignored folder as one entry; everything inside it is the same.
         var ancestor = relative
         while let slash = ancestor.lastIndex(of: "/") {
             ancestor = String(ancestor[..<slash])
             if states[ancestor + "/"] == .untracked { return .untracked }
+            if ignored.contains(ancestor + "/") { return nil }
         }
         let prefix = relative.isEmpty ? "" : relative + "/"
-        return states.lazy.filter { $0.key.hasPrefix(prefix) }.map(\.value).max { $0.priority < $1.priority }
+        return states.lazy.filter { $0.key.hasPrefix(prefix) }.map(\.value).max { $0.priority < $1.priority } ?? .clean
     }
 
     static func parse(porcelainV2 data: Data, root: URL) -> Self {
         var branch: String?
         var states: [String: GitFileState] = [:]
         var renamedFrom: [String: String] = [:]
+        var ignored: Set<String> = []
         var fields = data.split(separator: 0, omittingEmptySubsequences: true).makeIterator()
         while let raw = fields.next() {
             let line = String(decoding: raw, as: UTF8.self)
@@ -58,6 +68,8 @@ struct GitRepositoryStatus: Sendable, Equatable {
             switch parts[0] {
             case "?":
                 states[String(rest)] = .untracked
+            case "!":
+                ignored.insert(String(rest))
             case "1", "2", "u":
                 // Fixed fields before the path: 1 → 7, 2 → 8 (with the score), u → 9.
                 let fixed = parts[0] == "1" ? 7 : parts[0] == "2" ? 8 : 9
@@ -73,7 +85,7 @@ struct GitRepositoryStatus: Sendable, Equatable {
                 continue
             }
         }
-        return Self(root: root, branch: branch, states: states, renamedFrom: renamedFrom)
+        return Self(root: root, branch: branch, states: states, renamedFrom: renamedFrom, ignored: ignored)
     }
 
     private static func state(_ xy: [Character]) -> GitFileState {
@@ -116,7 +128,7 @@ struct GitService: Sendable {
 
     init(executable: URL? = nil) {
         self.executable = executable
-            ?? UserDefaults.standard.string(forKey: Self.executableKey).map { URL(fileURLWithPath: $0) }
+            ?? UserDefaults.standard.string(forKey: Self.executableKey).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? Self.defaultExecutable
     }
 
@@ -194,7 +206,8 @@ struct GitService: Sendable {
     }
 
     func status(of root: URL) async throws -> GitRepositoryStatus {
-        let result = try await run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal"], in: root)
+        let result = try await run(["status", "--porcelain=v2", "-z", "--branch", "--untracked-files=normal",
+                                       "--ignored=traditional"], in: root)
         return GitRepositoryStatus.parse(porcelainV2: result.output, root: root)
     }
 

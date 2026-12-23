@@ -35,10 +35,10 @@ struct GitMenuModel: Equatable {
         let states = targets.map { status?.state(for: $0) }
         let singleFile = targets.count == 1 && !targets[0].hasDirectoryPath
         var top: [GitAction] = [.commit]
-        if singleFile, let state = states.first ?? nil, state != .untracked { top.append(.diff) }
+        if singleFile, let state = states.first ?? nil, state != .untracked, state != .clean { top.append(.diff) }
         var changes: [GitAction] = []
         if states.contains(.untracked) { changes.append(.add) }
-        if states.contains(where: { $0 != nil && $0 != .untracked }) { changes.append(.revert) }
+        if states.contains(where: { $0 != nil && $0 != .untracked && $0 != .clean }) { changes.append(.revert) }
         let sections = [[.pull, .fetch, .push], changes, [.log, .switchBranch, .createBranch]].filter { !$0.isEmpty }
         return Self(topLevel: top, submenu: sections, branch: status?.branch)
     }
@@ -62,10 +62,16 @@ final class GitStatusStore: ObservableObject {
     private var roots: [String: URL?] = [:]
     /// Roots whose last `git status` failed; not asked again until something changes.
     private var failed: Set<URL> = []
-    let git: GitService
+    private let configuredGit: GitService?
+    /// Reads the git path from the settings each time, so a changed path takes effect at once.
+    var git: GitService { configuredGit ?? GitService() }
 
-    init(git: GitService = GitService()) {
-        self.git = git
+    nonisolated static let enabledKey = "gitIntegrationEnabled"
+    /// The settings switch for the badges and the Git menu (on unless turned off).
+    nonisolated static var isEnabled: Bool { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }
+
+    init(git: GitService? = nil) {
+        configuredGit = git
         observer = NotificationCenter.default.publisher(for: .quadFinderDirectoryDidChange)
             .compactMap { $0.object as? URL }
             .sink { [weak self] directory in
@@ -90,7 +96,7 @@ final class GitStatusStore: ObservableObject {
 
     /// The cached status for the repository holding `url`; starts a refresh when there is none yet.
     func status(for url: URL) -> GitRepositoryStatus? {
-        guard let root = Self.workTreeRoot(for: url) else { return nil }
+        guard Self.isEnabled, let root = Self.workTreeRoot(for: url) else { return nil }
         if needsRefresh(root) { refresh(root) }
         return statuses[root]
     }
@@ -102,6 +108,7 @@ final class GitStatusStore: ObservableObject {
 
     /// The badge state for one row: its own state, or for a folder the most urgent state inside it.
     func state(for url: URL) -> GitFileState? {
+        guard Self.isEnabled else { return nil }
         // The folder `workTreeRoot(for:)` starts from: the row itself when it is a folder.
         let folder = (url.hasDirectoryPath ? url : url.deletingLastPathComponent()).standardizedFileURL.path
         let root: URL?
@@ -136,7 +143,16 @@ final class GitStatusStore: ObservableObject {
         }
     }
 
+    /// After the settings change: forget everything so badges vanish or are read again.
+    func settingsChanged() {
+        statuses.removeAll()
+        roots.removeAll()
+        failed.removeAll()
+        objectWillChange.send()
+    }
+
     func invalidate(containing directory: URL) {
+        guard Self.isEnabled else { return }
         // The watcher reports symlink-resolved folders; the cache is keyed by the path the pane opened.
         // The same repository can be open under two spellings (its real path and a link): refresh each.
         guard let found = Self.workTreeRoot(for: URL(fileURLWithPath: directory.path, isDirectory: true)) else { return }
@@ -146,8 +162,10 @@ final class GitStatusStore: ObservableObject {
 
 extension NSMenu {
     /// Adds the Git group for `targets` (or the shown folder when nothing is selected).
-    @MainActor
-    func addGitItems(targets: [URL], directory: URL, target: AnyObject, action: Selector) {
+    /// Returns false, adding nothing, when Git is turned off in the settings.
+    @MainActor @discardableResult
+    func addGitItems(targets: [URL], directory: URL, target: AnyObject, action: Selector) -> Bool {
+        guard GitStatusStore.isEnabled else { return false }
         let anchor = targets.first ?? directory
         let root = GitStatusStore.workTreeRoot(for: anchor)
         let model = GitMenuModel.make(repository: root != nil, status: GitStatusStore.shared.status(for: anchor),
@@ -167,6 +185,7 @@ extension NSMenu {
         }
         parent.submenu = submenu
         addItem(parent)
+        return true
     }
 }
 
@@ -234,6 +253,7 @@ final class GitBadgeView: NSImageView {
         case .renamed: ("arrow.right.circle.fill", .systemPurple)
         case .added: ("plus.circle.fill", .systemBlue)
         case .untracked: ("questionmark.circle.fill", .systemGray)
+        case .clean: ("checkmark.circle.fill", .systemGreen)
         }
         let configuration = NSImage.SymbolConfiguration(paletteColors: [.white, color])
         image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)?.withSymbolConfiguration(configuration)
@@ -249,6 +269,29 @@ final class GitBadgeView: NSImageView {
         case .renamed: L10n.tr("Git: 名前変更")
         case .added: L10n.tr("Git: 追加")
         case .untracked: L10n.tr("Git: 管理外")
+        case .clean: L10n.tr("Git: コミット済み")
         }
+    }
+}
+
+/// The app's Settings window (⌘,). Only Git has settings so far.
+struct QuadFinderSettingsView: View {
+    @AppStorage(GitStatusStore.enabledKey) private var gitEnabled = true
+    @AppStorage(GitService.executableKey) private var gitPath = GitService.defaultExecutable.path
+
+    var body: some View {
+        Form {
+            Section("Git") {
+                Toggle(L10n.tr("Git を使う（アイコンの状態マークと右クリックの Git メニュー）"), isOn: $gitEnabled)
+                TextField(L10n.tr("git のパス"), text: $gitPath)
+                    .disabled(!gitEnabled)
+                Text(L10n.tr("オフにすると git を一切実行しません。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 480)
+        .onChange(of: gitEnabled) { _, _ in GitStatusStore.shared.settingsChanged() }
+        .onChange(of: gitPath) { _, _ in GitStatusStore.shared.settingsChanged() }
     }
 }

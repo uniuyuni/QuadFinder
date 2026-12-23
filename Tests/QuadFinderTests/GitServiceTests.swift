@@ -297,11 +297,11 @@ import Testing
         let store = GitStatusStore(git: git)
         _ = store.state(for: file)
         await wait { !store.statuses.isEmpty }
-        #expect(store.state(for: file) == nil)
+        #expect(store.state(for: file) == .clean)
         try Data().write(to: repo.appendingPathComponent("changed.flag"))
         // The folder watcher reports the symlink-resolved folder.
         NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: FileURLIdentity.canonical(opened))
-        await wait { store.state(for: file) != nil }
+        await wait { store.state(for: file) == .modified }
         #expect(store.state(for: file) == .modified)
     }
 
@@ -323,7 +323,7 @@ import Testing
         #expect(store.statuses.count == 2) // one entry per spelling
         try Data().write(to: repo.appendingPathComponent("changed.flag"))
         NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: FileURLIdentity.canonical(repo))
-        await wait { store.state(for: direct) != nil && store.state(for: linked) != nil }
+        await wait { store.state(for: direct) == .modified && store.state(for: linked) == .modified }
         #expect(store.state(for: direct) == .modified)
         #expect(store.state(for: linked) == .modified)
     }
@@ -354,7 +354,7 @@ import Testing
         let status = GitRepositoryStatus(root: root, branch: "main", states: ["newdir/": .untracked, "other.txt": .modified])
         #expect(status.state(for: root.appendingPathComponent("newdir/inner.txt")) == .untracked)
         #expect(status.state(for: root.appendingPathComponent("newdir/deeper/inner.txt")) == .untracked)
-        #expect(status.state(for: root.appendingPathComponent("clean.txt")) == nil)
+        #expect(status.state(for: root.appendingPathComponent("clean.txt")) == .clean)
         let menu = GitMenuModel.make(repository: true, status: status, targets: [root.appendingPathComponent("newdir/inner.txt")])
         #expect(menu.submenu.flatMap { $0 }.contains(.add))
     }
@@ -420,5 +420,31 @@ import Testing
         #expect(otherWorkDone)
         #expect(finished < many) // the gits were still going while the other work finished
         await wait(upTo: 60) { finished == many } // let them end before the fake git is removed
+    }
+}
+
+@Suite struct GitCleanAndIgnoredTests {
+    @Test func committedFilesAreCleanAndIgnoredOnesHaveNoMark() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("build/out"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let git = GitService(executable: GitService.defaultExecutable)
+        _ = try await git.run(["init", "-q", "-b", "main"], in: root)
+        try Data("build/\n".utf8).write(to: root.appendingPathComponent(".gitignore"))
+        try Data("x\n".utf8).write(to: root.appendingPathComponent("done.txt"))
+        try Data("y\n".utf8).write(to: root.appendingPathComponent("build/out/a.o"))
+        _ = try await git.run(["add", "."], in: root)
+        _ = try await git.run(["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c"], in: root)
+
+        let status = try await git.status(of: root)
+        #expect(status.state(for: root.appendingPathComponent("done.txt")) == .clean)
+        #expect(status.state(for: root) == .clean)
+        #expect(status.state(for: root.appendingPathComponent("build", isDirectory: true)) == nil)
+        #expect(status.state(for: root.appendingPathComponent("build/out/a.o")) == nil)
+        #expect(status.state(for: root.appendingPathComponent(".git", isDirectory: true)) == nil)
+        // A clean file offers neither diff nor revert.
+        let menu = GitMenuModel.make(repository: true, status: status, targets: [root.appendingPathComponent("done.txt")])
+        #expect(menu.topLevel == [.commit])
+        #expect(!menu.submenu.joined().contains(.revert))
     }
 }

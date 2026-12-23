@@ -553,6 +553,7 @@ private struct GitCommitView: View {
         case .deleted: L10n.tr("削除")
         case .renamed: L10n.tr("名前")
         case .untracked: L10n.tr("未管理")
+        case .clean: ""
         }
     }
 }
