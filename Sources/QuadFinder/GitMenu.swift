@@ -114,19 +114,24 @@ final class GitStatusStore: ObservableObject {
         return statuses[root]?.state(for: url)
     }
 
+    static let minimumInterval: Duration = .seconds(1)
+
     func refresh(_ root: URL) {
         guard refreshing.insert(root).inserted else { stale.insert(root); return }
         stale.remove(root)
         failed.remove(root)
         Task { [git] in
             let status = try? await git.status(of: root)
-            refreshing.remove(root)
             if let status {
-                statuses[root] = status
+                // Every pane redraws all its rows when this changes, so an unchanged status is not stored again.
+                if statuses[root] != status { statuses[root] = status }
             } else {
                 failed.insert(root)
                 if statuses[root] != nil { statuses.removeValue(forKey: root) }
             }
+            // A folder that keeps changing (a build, a log) would otherwise run git back to back.
+            if stale.contains(root) { try? await Task.sleep(for: Self.minimumInterval) }
+            refreshing.remove(root)
             if stale.contains(root) { refresh(root) }
         }
     }
