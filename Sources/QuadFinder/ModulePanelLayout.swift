@@ -44,6 +44,6 @@ enum ModulePanelLayout {
         let ideal = CGFloat(modules) * idealWidth + dividers
         let maximum = max(0, total - paneMinimumWidth - handleWidth)
         let wanted = fraction > 0 && fraction.isFinite ? CGFloat(fraction) * total : ideal
-        return min(maximum, max(minimum, wanted))
+        return min(maximum, max(minimum, wanted)).rounded(.down) // whole points keep the text sharp
     }
 }

@@ -46,14 +46,14 @@ struct PaneGridView: View {
     private func axisSplit(_ axis: Axis, first: UUID?, second: UUID?, ratio: Double, size: CGSize) -> some View {
         if axis == .horizontal {
             HStack(spacing: 0) {
-                if let first { pane(first).frame(width: max(1, size.width * ratio - dividerThickness / 2)) }
+                if let first { pane(first).frame(width: extent(size.width, ratio)) }
                 DividerHandle(axis: .horizontal, ratio: ratio, containerExtent: size.width) { workspace.setRatios(vertical: $0) } reset: { workspace.setRatios(vertical: 0.5) }
                     .frame(width: dividerThickness)
                 if let second { pane(second).frame(maxWidth: .infinity) }
             }
         } else {
             VStack(spacing: 0) {
-                if let first { pane(first).frame(height: max(1, size.height * ratio - dividerThickness / 2)) }
+                if let first { pane(first).frame(height: extent(size.height, ratio)) }
                 DividerHandle(axis: .vertical, ratio: ratio, containerExtent: size.height) { workspace.setRatios(horizontal: $0) } reset: { workspace.setRatios(horizontal: 0.5) }
                     .frame(height: dividerThickness)
                 if let second { pane(second).frame(maxHeight: .infinity) }
@@ -63,10 +63,10 @@ struct PaneGridView: View {
 
     private func splitLeading(ids: [UUID], size: CGSize) -> some View {
         HStack(spacing: 0) {
-            pane(ids[0]).frame(width: size.width * workspace.state.verticalRatio - dividerThickness / 2)
+            pane(ids[0]).frame(width: extent(size.width, workspace.state.verticalRatio))
             verticalHandle(containerWidth: size.width)
             VStack(spacing: 0) {
-                pane(ids[1]).frame(height: size.height * workspace.state.horizontalRatio - dividerThickness / 2)
+                pane(ids[1]).frame(height: extent(size.height, workspace.state.horizontalRatio))
                 horizontalHandle(containerHeight: size.height)
                 pane(ids[2])
             }
@@ -76,11 +76,11 @@ struct PaneGridView: View {
     private func splitTrailing(ids: [UUID], size: CGSize) -> some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                pane(ids[0]).frame(height: size.height * workspace.state.horizontalRatio - dividerThickness / 2)
+                pane(ids[0]).frame(height: extent(size.height, workspace.state.horizontalRatio))
                 horizontalHandle(containerHeight: size.height)
                 pane(ids[1])
             }
-            .frame(width: max(1, size.width * workspace.state.verticalRatio - dividerThickness / 2))
+            .frame(width: extent(size.width, workspace.state.verticalRatio))
             verticalHandle(containerWidth: size.width)
             pane(ids[2])
         }
@@ -88,10 +88,10 @@ struct PaneGridView: View {
 
     private func splitTop(ids: [UUID], size: CGSize) -> some View {
         VStack(spacing: 0) {
-            pane(ids[0]).frame(height: size.height * workspace.state.horizontalRatio - dividerThickness / 2)
+            pane(ids[0]).frame(height: extent(size.height, workspace.state.horizontalRatio))
             horizontalHandle(containerHeight: size.height)
             HStack(spacing: 0) {
-                pane(ids[1]).frame(width: size.width * workspace.state.verticalRatio - dividerThickness / 2)
+                pane(ids[1]).frame(width: extent(size.width, workspace.state.verticalRatio))
                 verticalHandle(containerWidth: size.width)
                 pane(ids[2])
             }
@@ -101,11 +101,11 @@ struct PaneGridView: View {
     private func splitBottom(ids: [UUID], size: CGSize) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                pane(ids[0]).frame(width: size.width * workspace.state.verticalRatio - dividerThickness / 2)
+                pane(ids[0]).frame(width: extent(size.width, workspace.state.verticalRatio))
                 verticalHandle(containerWidth: size.width)
                 pane(ids[1])
             }
-            .frame(height: max(1, size.height * workspace.state.horizontalRatio - dividerThickness / 2))
+            .frame(height: extent(size.height, workspace.state.horizontalRatio))
             horizontalHandle(containerHeight: size.height)
             pane(ids[2])
         }
@@ -114,17 +114,23 @@ struct PaneGridView: View {
     private func grid(ids: [UUID], size: CGSize) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                pane(ids[0]).frame(width: size.width * workspace.state.verticalRatio - dividerThickness / 2)
+                pane(ids[0]).frame(width: extent(size.width, workspace.state.verticalRatio))
                 verticalHandle(containerWidth: size.width)
                 pane(ids[1])
-            }.frame(height: size.height * workspace.state.horizontalRatio - dividerThickness / 2)
+            }.frame(height: extent(size.height, workspace.state.horizontalRatio))
             horizontalHandle(containerHeight: size.height)
             HStack(spacing: 0) {
-                pane(ids[2]).frame(width: size.width * workspace.state.verticalRatio - dividerThickness / 2)
+                pane(ids[2]).frame(width: extent(size.width, workspace.state.verticalRatio))
                 verticalHandle(containerWidth: size.width)
                 pane(ids[3])
             }
         }
+    }
+
+    /// The first pane's length along a split. Whole points keep every pane, and the text in it,
+    /// on the pixel grid; a fractional origin made the text slightly blurry at some sizes.
+    private func extent(_ total: CGFloat, _ ratio: Double) -> CGFloat {
+        max(1, (total * ratio - dividerThickness / 2).rounded())
     }
 
     private func verticalHandle(containerWidth: CGFloat) -> some View {

@@ -850,7 +850,8 @@ final class SidebarStore: ObservableObject {
     }
 
     static func clampedWidth(_ value: Double) -> Double {
-        min(max(value, minimumWidth), maximumWidth)
+        // Whole points: a half-point sidebar puts every pane beside it off the pixel grid.
+        min(max(value, minimumWidth), maximumWidth).rounded()
     }
 
     static func defaultFavorites(home: URL) -> [SidebarFavorite] {
