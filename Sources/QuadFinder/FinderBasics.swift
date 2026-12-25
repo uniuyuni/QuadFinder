@@ -204,9 +204,7 @@ struct FinderActionService: Sendable {
         var moved: [(URL, URL?)] = []
         for url in PaneSelectionPolicy.recursiveOperationRoots(urls) {
             do {
-                var resultingURL: NSURL?
-                try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
-                moved.append((url, resultingURL as URL?))
+                moved.append((url, try UserLocations.trashItem(at: url)))
             } catch {
                 // Deliberately no removeItem fallback: Trash failure must never
                 // become irreversible deletion.

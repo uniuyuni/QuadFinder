@@ -19,11 +19,9 @@ struct FileCloneStrategy: @unchecked Sendable {
                 return clonefile(sourcePath, destinationPath, 0)
             }
         }
-        if result == 0 { return true }
-        // A failed implementation is not allowed to leave an object which
-        // would prevent the verified streaming fallback.
-        try? FileManager.default.removeItem(at: destination)
-        return false
+        // clonefile is atomic: a failure leaves nothing of ours behind, so whatever holds the
+        // destination name is someone else's and is never removed.
+        return result == 0
     })
 }
 
@@ -239,10 +237,16 @@ struct FileSystemService: FileOperating, Sendable {
                 try Task.checkCancellation()
                 switch operation.kind {
                 case .copy:
-                    try Self.copyRecursively(item.source, to: item.target, cloneStrategy: cloneStrategy) { bytes, items, current in
-                        completedBytes += bytes
-                        completedItems += items
-                        progress(.init(completedBytes: completedBytes, totalBytes: totals.bytes, completedItems: completedItems, totalItems: totals.items, currentURL: current))
+                    var created: [CreatedItem] = []
+                    do {
+                        try Self.copyRecursively(item.source, to: item.target, cloneStrategy: cloneStrategy, created: &created) { bytes, items, current in
+                            completedBytes += bytes
+                            completedItems += items
+                            progress(.init(completedBytes: completedBytes, totalBytes: totals.bytes, completedItems: completedItems, totalItems: totals.items, currentURL: current))
+                        }
+                    } catch {
+                        Self.remove(created)
+                        throw error
                     }
                     guard let sourceFP = HistoryFingerprint.capture(item.source), let targetFP = HistoryFingerprint.capture(item.target) else { throw FileSystemError.sourceUnavailable(item.source) }
                     outcomeSteps.append(.copied(source: item.source, target: item.target, sourceFingerprint: sourceFP, targetFingerprint: targetFP))
@@ -259,7 +263,7 @@ struct FileSystemService: FileOperating, Sendable {
                 committedBytes = completedBytes
                 committedItems = completedItems
               } catch {
-                // A cancelled in-flight item is rolled back by copyRecursively.  It is
+                // A cancelled in-flight item has been rolled back above.  It is
                 // therefore not a partial success even if some bytes were streamed.
                 if error is CancellationError, outcomeSteps.isEmpty, resultingURLs.isEmpty {
                     throw error
@@ -319,10 +323,38 @@ struct FileSystemService: FileOperating, Sendable {
         return (bytes, items)
     }
 
+    /// Something a copy put on disk. Folders have no stamp.
+    private struct CreatedItem {
+        let url: URL
+        let stamp: ExternalFileStamp?
+    }
+
+    private static func recordFile(_ url: URL, in created: inout [CreatedItem]) {
+        // Without a stamp it cannot be told apart from another application's file, so it stays.
+        guard let stamp = try? ExternalFileStamp.capture(at: url, followsLinks: false) else { return }
+        created.append(.init(url: url, stamp: stamp))
+    }
+
+    /// Takes back an unfinished copy. What another application created or changed stays,
+    /// together with the folders which hold it.
+    private static func remove(_ created: [CreatedItem]) {
+        for item in created.reversed() {
+            guard let stamp = item.stamp else {
+                _ = removeEmptyDirectory(item.url)
+                continue
+            }
+            guard (try? ExternalFileStamp.capture(at: item.url, followsLinks: false)) == stamp else { continue }
+            item.url.withUnsafeFileSystemRepresentation { path in
+                if let path { _ = unlink(path) }
+            }
+        }
+    }
+
     private static func copyRecursively(
         _ source: URL,
         to target: URL,
         cloneStrategy: FileCloneStrategy,
+        created: inout [CreatedItem],
         progress: (Int64, Int, URL) -> Void
     ) throws {
         try Task.checkCancellation()
@@ -330,26 +362,27 @@ struct FileSystemService: FileOperating, Sendable {
         if values.isSymbolicLink == true {
             let destination = try FileManager.default.destinationOfSymbolicLink(atPath: source.path)
             try FileManager.default.createSymbolicLink(atPath: target.path, withDestinationPath: destination)
+            recordFile(target, in: &created)
+            try copyExtendedAttributes(from: source, to: target)
             progress(Int64(values.fileSize ?? 0), 1, source)
         } else if values.isDirectory == true {
             try FileManager.default.createDirectory(at: target, withIntermediateDirectories: false)
-            do {
-                progress(0, 1, source)
-                let children = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
-                for child in children {
-                    try copyRecursively(child, to: target.appendingPathComponent(child.lastPathComponent), cloneStrategy: cloneStrategy, progress: progress)
-                }
-                applyMetadata(from: source, to: target)
-            } catch {
-                try? FileManager.default.removeItem(at: target)
-                throw error
+            created.append(.init(url: target, stamp: nil))
+            progress(0, 1, source)
+            let children = try FileManager.default.contentsOfDirectory(at: source, includingPropertiesForKeys: nil)
+            for child in children {
+                try copyRecursively(child, to: target.appendingPathComponent(child.lastPathComponent),
+                                    cloneStrategy: cloneStrategy, created: &created, progress: progress)
             }
+            try copyExtendedAttributes(from: source, to: target)
+            applyMetadata(from: source, to: target)
         } else {
             // clonefile is atomic from the application's point of view and
             // preserves APFS copy-on-write storage. Directories remain
             // recursive here so cancellation and per-child history/progress
             // semantics are retained.
             if cloneStrategy.canClone(source, target), cloneStrategy.clone(source, target) {
+                recordFile(target, in: &created)
                 progress(Int64(values.fileSize ?? 0), 1, source)
                 return
             }
@@ -370,14 +403,24 @@ struct FileSystemService: FileOperating, Sendable {
                     progress(Int64(data.count), 0, source)
                 }
                 try output.close()
+                try copyExtendedAttributes(from: source, to: staging)
                 try FileManager.default.moveItem(at: staging, to: target)
                 applyMetadata(from: source, to: target)
+                recordFile(target, in: &created)
                 progress(0, 1, source)
             } catch {
                 try? FileManager.default.removeItem(at: staging)
                 throw error
             }
         }
+    }
+
+    /// Finder tags, the resource fork and other extended attributes. A link's own are copied, not its target's.
+    private static func copyExtendedAttributes(from source: URL, to target: URL) throws {
+        guard copyfile(source.path, target.path, nil, copyfile_flags_t(COPYFILE_XATTR | COPYFILE_NOFOLLOW)) != 0 else { return }
+        // A destination which cannot hold them, or an attribute only the system may set.
+        guard errno != ENOTSUP, errno != EPERM else { return }
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno), userInfo: [NSURLErrorKey: target])
     }
 
     private static func applyMetadata(from source: URL, to target: URL) {
@@ -436,9 +479,7 @@ struct FileSystemService: FileOperating, Sendable {
                 guard let sourceFP = HistoryFingerprint.capture(sourceURL) else { throw FileSystemError.sourceUnavailable(sourceURL) }
                 var oldTrashURL: URL?
                 do {
-                    var trashed: NSURL?
-                    try FileManager.default.trashItem(at: action.targetURL, resultingItemURL: &trashed)
-                    oldTrashURL = trashed as URL?
+                    oldTrashURL = try UserLocations.trashItem(at: action.targetURL)
                 } catch {
                     throw SyncSafetyError.trashUnavailable(action.targetURL)
                 }
@@ -456,9 +497,8 @@ struct FileSystemService: FileOperating, Sendable {
                 results.append(action.targetURL)
             case .delete:
                 do {
-                    var trashed: NSURL?
-                    try FileManager.default.trashItem(at: action.targetURL, resultingItemURL: &trashed)
-                    steps.append(.trashed(original: action.targetURL, trashURL: trashed as URL?))
+                    let trashed = try UserLocations.trashItem(at: action.targetURL)
+                    steps.append(.trashed(original: action.targetURL, trashURL: trashed))
                 } catch {
                     throw SyncSafetyError.trashUnavailable(action.targetURL)
                 }
@@ -481,7 +521,7 @@ struct FileSystemService: FileOperating, Sendable {
         try await Task.detached(priority: .utility) {
             let keys: Set<URLResourceKey> = [
                 .isDirectoryKey, .fileSizeKey, .contentModificationDateKey,
-                .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey
+                .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .isPackageKey, .totalFileSizeKey
             ]
             let urls = try FileManager.default.contentsOfDirectory(
                 at: url,
@@ -500,10 +540,16 @@ struct FileSystemService: FileOperating, Sendable {
                     isUbiquitous: isUbiquitous,
                     downloadStatus: cloudStatus
                 ) { try await FolderComparisonService.sha256(itemURL) } : nil
+                // The comparison takes its sizes from the listing, which sizes a package by its contents.
+                var size = values.fileSize.map(Int64.init)
+                if values.isPackage == true {
+                    if let total = values.totalFileSize { size = Int64(total) }
+                    else { size = (try? await FolderSizeCalculator().calculate(urls: [itemURL], useCache: false))?.logicalBytes }
+                }
                 entries[itemURL.lastPathComponent] = DirectoryEntryFingerprint(
                     name: itemURL.lastPathComponent,
                     isDirectory: isDirectory,
-                    size: values.fileSize.map(Int64.init),
+                    size: size,
                     modificationDate: values.contentModificationDate,
                     checksum: checksum,
                     cloudStatus: cloudStatus

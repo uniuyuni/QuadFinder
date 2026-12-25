@@ -12,7 +12,7 @@ struct FileWorkspacePersistence: WorkspacePersisting {
         if let fileURL {
             self.fileURL = fileURL
         } else {
-            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            let base = UserLocations.applicationSupport!
             self.fileURL = base.appendingPathComponent("QuadFinder", isDirectory: true)
                 .appendingPathComponent("workspace.json")
         }

@@ -177,6 +177,12 @@ actor LargeTextPieceTable {
         coalesce()
     }
 
+    /// Deletes and inserts in one step, so no reader can see the range missing.
+    func replace(_ range: Range<UInt64>, with bytes: Data) {
+        delete(range)
+        insert(bytes, at: min(range.lowerBound, length))
+    }
+
     @discardableResult
     func undo() -> Bool {
         guard let previous = undoStack.popLast() else { return false }
@@ -218,8 +224,15 @@ actor LargeTextPieceTable {
                 let count = end - start
                 switch piece.source {
                 case .original:
-                    result.append(try await reader.read(url: originalURL,
-                        range: (piece.offset + relative)..<(piece.offset + relative + count)))
+                    // The reader returns at most one page per call.
+                    var done: UInt64 = 0
+                    while done < count {
+                        let chunk = try await reader.read(url: originalURL,
+                            range: (piece.offset + relative + done)..<(piece.offset + relative + count))
+                        guard !chunk.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                        result.append(chunk)
+                        done += UInt64(chunk.count)
+                    }
                 case .added:
                     let first = Int(piece.offset + relative)
                     result.append(snapshotAdded[first..<(first + Int(count))])
@@ -253,6 +266,8 @@ actor LargeTextPieceTable {
                         url: originalURL,
                         range: (piece.offset + consumed)..<(piece.offset + consumed + count)
                     )
+                    // A file which became shorter must not produce a shorter document.
+                    guard chunk.count == Int(count) else { throw CocoaError(.fileReadCorruptFile) }
                 case .added:
                     let start = Int(piece.offset + consumed)
                     chunk = snapshotAdded.subdata(in: start..<(start + Int(count)))

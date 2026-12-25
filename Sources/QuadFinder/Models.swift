@@ -75,7 +75,8 @@ struct FileSortDescriptor: Codable, Equatable, Sendable {
     }
 
     /// Names and their sort keys are built once per call, not per comparison;
-    /// the order is still exactly `localizedStandardCompare`'s (see `PaneSearchSortKey`).
+    /// the order follows `localizedStandardCompare`'s except where `PaneSearchSortKey` documents
+    /// a difference (full-width letters and digits, half-width kana).
     func sorted(_ items: [FileItem]) -> [FileItem] {
         let names = items.map(\.name)
         let keys = names.map(PaneSearchSortKey.init)
@@ -408,7 +409,13 @@ struct WorkspaceState: Codable, Equatable, Sendable {
     var version = currentVersion
     var panes: [PaneState]
     var slots: [PaneSlot: UUID]
-    var activePaneID: UUID
+    var activePaneID: UUID {
+        // Only the maximized pane is shown, so it follows the pane which operations act on.
+        didSet {
+            // An ID which names no pane is left for normalize() to drop.
+            if panes.contains(where: { $0.id == maximizedPaneID }) { maximizedPaneID = activePaneID }
+        }
+    }
     var previousActivePaneID: UUID?
     var layout: PaneLayout
     var verticalRatio: Double
@@ -470,8 +477,9 @@ struct WorkspaceState: Codable, Equatable, Sendable {
         if let previousActivePaneID, !validIDs.contains(previousActivePaneID) {
             self.previousActivePaneID = nil
         }
-        if let maximizedPaneID, !validIDs.contains(maximizedPaneID) {
-            self.maximizedPaneID = nil
+        if let maximizedPaneID {
+            // A saved state may name another pane than the active one.
+            self.maximizedPaneID = validIDs.contains(maximizedPaneID) ? activePaneID : nil
         }
         verticalRatio = min(max(verticalRatio, 0.2), 0.8)
         horizontalRatio = min(max(horizontalRatio, 0.2), 0.8)

@@ -59,9 +59,8 @@ struct ContentView: View {
             guard let volumeURL = note.object as? URL else { return }
             workspace.relocatePanesAfterEject(of: volumeURL)
         }
-        .alert(item: $workspace.error) { error in
-            Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text(L10n.tr("OK"))))
-        }
+        // While the history sheet is in front, it shows the error.
+        .errorAlert(Binding(get: { showsOperationHistory ? nil : workspace.error }, set: { workspace.error = $0 }))
         .confirmationDialog(
             L10n.tr("ファイル操作を選択"),
             isPresented: Binding(get: { workspace.pendingDrop != nil }, set: { if !$0 { workspace.pendingDrop = nil } }),
@@ -92,7 +91,7 @@ struct ContentView: View {
             PaneLinkSheet(group: workspace.state.paneLinkGroup).environmentObject(workspace)
         }
         .sheet(isPresented: $showsOperationHistory) {
-            OperationHistoryView(store: workspace.operationHistory,
+            OperationHistoryView(store: workspace.operationHistory, error: $workspace.error,
                                  undo: workspace.undoLastFileOperation,
                                  redo: workspace.redoLastFileOperation)
         }
@@ -356,5 +355,13 @@ private struct SidebarResizeHandle: View {
             }
         }
         .onDisappear { if hovering { NSCursor.pop() } }
+    }
+}
+
+extension View {
+    func errorAlert(_ error: Binding<UserFacingError?>) -> some View {
+        alert(item: error) { error in
+            Alert(title: Text(error.title), message: Text(error.message), dismissButton: .default(Text(L10n.tr("OK"))))
+        }
     }
 }

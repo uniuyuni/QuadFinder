@@ -131,6 +131,8 @@ struct ColumnLevel: Identifiable, Equatable {
     let directoryURL: URL
     var items: [FileItem]
     var selectedURL: URL?
+    /// Why the folder could not be listed; without it the column would look empty.
+    var errorMessage: String? = nil
     var id: URL { directoryURL }
 }
 
@@ -180,12 +182,18 @@ final class ColumnBrowserModel: ObservableObject {
                 started = true
             }
             defer { if started { scope?.stopAccessingSecurityScopedResource() } }
-            let children = try? await fileSystem.listDirectory(
-                item.url, showsHiddenFiles: showsHiddenFiles, bypassCache: true
-            )
+            var children: [FileItem] = []
+            var failure: String?
+            do {
+                children = try await fileSystem.listDirectory(
+                    item.url, showsHiddenFiles: showsHiddenFiles, bypassCache: true
+                )
+            } catch {
+                failure = L10n.format("「%@」を開けません: %@", item.name, error.localizedDescription)
+            }
             guard !Task.isCancelled, levels.indices.contains(levelIndex),
                   levels[levelIndex].selectedURL == item.url else { return }
-            levels.append(ColumnLevel(directoryURL: item.url, items: children ?? [], selectedURL: nil))
+            levels.append(ColumnLevel(directoryURL: item.url, items: children, selectedURL: nil, errorMessage: failure))
         }
     }
 
@@ -220,6 +228,7 @@ final class ColumnBrowserModel: ObservableObject {
                         FileURLIdentity.isSame($0.directoryURL, directory)
                     }) else { continue }
                     self.levels[index].items = items
+                    self.levels[index].errorMessage = nil
                     if let selected = self.levels[index].selectedURL,
                        !items.contains(where: { FileURLIdentity.isSame($0.url, selected) }) {
                         self.levels[index].selectedURL = nil
@@ -295,6 +304,12 @@ struct ColumnFileView: View {
             activate: activate, open: open, receiveDrop: receiveDrop, trashDropped: trashDropped,
             contextMenu: contextMenu, visibleFinderTagColors: visibleFinderTagColors
         )
+        .overlay {
+            if let message = level.errorMessage {
+                ContentUnavailableView(L10n.tr("開けません"), systemImage: "exclamationmark.triangle", description: Text(message))
+                    .allowsHitTesting(false)
+            }
+        }
         .frame(width: 230)
     }
 
@@ -313,6 +328,8 @@ struct TreeRow: Identifiable, Hashable {
 final class TreeBrowserModel: ObservableObject {
     @Published private(set) var expanded: Set<URL> = []
     @Published private(set) var children: [URL: [FileItem]] = [:]
+    /// Why the last folder could not be expanded.
+    @Published private(set) var errorMessage: String?
     private var generations: [URL: UUID] = [:]
     private var tasks: [URL: Task<Void, Never>] = [:]
     private var refreshTask: Task<Void, Never>?
@@ -338,6 +355,7 @@ final class TreeBrowserModel: ObservableObject {
         guard item.isDirectory, !item.isSymbolicLink else { return }
         if expanded.remove(item.url) != nil { tasks[item.url]?.cancel(); return }
         expanded.insert(item.url)
+        errorMessage = nil
         load(item.url, showsHiddenFiles: showsHiddenFiles, bookmark: bookmark)
     }
 
@@ -351,11 +369,22 @@ final class TreeBrowserModel: ObservableObject {
                 scope = resolved; started = resolved.startAccessingSecurityScopedResource()
             }
             defer { if started { scope?.stopAccessingSecurityScopedResource() } }
-            let result = try? await fileSystem.listDirectory(url, showsHiddenFiles: showsHiddenFiles, bypassCache: true)
+            var result: [FileItem] = []
+            var failure: Error?
+            do { result = try await fileSystem.listDirectory(url, showsHiddenFiles: showsHiddenFiles, bypassCache: true) }
+            catch { failure = error }
             guard !Task.isCancelled, generations[url] == generation, expanded.contains(url) else { return }
-            children[url] = result ?? []
+            // A folder which is there but unreadable closes again, so it does not look empty.
+            if let failure, FileManager.default.fileExists(atPath: url.path) {
+                expanded.remove(url); children[url] = nil
+                errorMessage = L10n.format("「%@」を開けません: %@", url.lastPathComponent, failure.localizedDescription)
+                return
+            }
+            children[url] = result
         }
     }
+
+    func clearError() { errorMessage = nil }
 
     /// Keeps expanded rows live. The pane-level browser owns only the root
     /// listing; without this path an FSEvent showed the root loading indicator
@@ -399,7 +428,7 @@ final class TreeBrowserModel: ObservableObject {
     func collapseAll() {
         tasks.values.forEach { $0.cancel() }
         refreshTask?.cancel(); refreshTask = nil; refreshPending = []
-        expanded = []; children = [:]
+        expanded = []; children = [:]; errorMessage = nil
     }
     func waitForLoad(_ url: URL) async { await tasks[url]?.value }
     func waitForRefresh() async { await refreshTask?.value }
@@ -440,6 +469,14 @@ struct TreeFileView: View {
             selectSort: selectSort,
             contextMenu: contextMenu, visibleFinderTagColors: visibleFinderTagColors
         )
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let message = model.errorMessage {
+                Label(message, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(5).background(.orange.opacity(0.18))
+            }
+        }
+        .onChange(of: rootURL) { _, _ in model.clearError() }
         .onReceive(NotificationCenter.default.publisher(for: .quadFinderDirectoryDidChange)) { note in
             guard let changed = note.object as? URL else { return }
             model.reloadExpandedDirectories(changedURL: changed, rootURL: rootURL,

@@ -61,11 +61,14 @@ struct PaneInteractionTests {
         window.contentView = host
         window.orderFront(nil)
         defer { window.orderOut(nil) }
-        try await Task.sleep(for: .milliseconds(100))
-        host.layoutSubtreeIfNeeded()
         func descendants(_ view: NSView) -> [NSView] {
             [view] + view.subviews.flatMap(descendants)
         }
+        let mounted = ContinuousClock.now + .seconds(30)
+        repeat {
+            try await Task.sleep(for: .milliseconds(100))
+            host.layoutSubtreeIfNeeded()
+        } while descendants(host).filter({ $0 is DividerInteractionNSView }).count < 2 && ContinuousClock.now < mounted
         let handles = descendants(host).compactMap { $0 as? DividerInteractionNSView }
         #expect(handles.count == 2)
         for axis in [Axis.horizontal, .vertical] {
@@ -91,12 +94,17 @@ struct PaneInteractionTests {
             let actual = axis == .horizontal ? workspace.state.verticalRatio : workspace.state.horizontalRatio
             let original = axis == .horizontal ? state.verticalRatio : state.horizontalRatio
             #expect(abs(actual - (original + 0.1)) < 0.001, "\(layout): \(axis) ratio \(actual)")
-            try await Task.sleep(for: .milliseconds(30))
-            host.layoutSubtreeIfNeeded()
-            let updatedHandles = descendants(host).compactMap { $0 as? DividerInteractionNSView }
-            let updated = try #require(updatedHandles.first { $0.axis == axis })
-            let updatedRect = host.convert(updated.bounds, from: updated)
-            let displacement = axis == .horizontal ? abs(updatedRect.midX - rect.midX) : abs(updatedRect.midY - rect.midY)
+            var updatedRect = rect
+            var displacement = 0.0
+            let redrawn = ContinuousClock.now + .seconds(30)
+            repeat {
+                try await Task.sleep(for: .milliseconds(30))
+                host.layoutSubtreeIfNeeded()
+                let updatedHandles = descendants(host).compactMap { $0 as? DividerInteractionNSView }
+                let updated = try #require(updatedHandles.first { $0.axis == axis })
+                updatedRect = host.convert(updated.bounds, from: updated)
+                displacement = axis == .horizontal ? abs(updatedRect.midX - rect.midX) : abs(updatedRect.midY - rect.midY)
+            } while displacement <= 30 && ContinuousClock.now < redrawn
             #expect(displacement > 30, "\(layout): \(axis) divider did not move: \(rect) -> \(updatedRect)")
         }
     }

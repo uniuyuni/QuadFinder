@@ -215,7 +215,8 @@ struct TransferPlanningService: Sendable {
                 )
             }
             if policy == .synchronize {
-                for name in targetByName.keys.filter({ sourceByName[$0] == nil }).sorted() {
+                let kept = targetNamesHeld(by: Array(sourceByName.keys), in: target, existing: targetByName)
+                for name in targetByName.keys.filter({ !kept.contains($0) }).sorted() {
                     let extra = targetByName[name]!
                     actions.append(TransferPlanAction(
                         kind: .trashTarget, sourceURL: nil, targetURL: extra,
@@ -274,6 +275,31 @@ struct TransferPlanningService: Sendable {
         ))
     }
 
+    /// The target items which the source names refer to. On a case-insensitive volume
+    /// "A.txt" is the existing "a.txt", so the file system is asked, not the spelling.
+    private static func targetNamesHeld(by sourceNames: [String], in target: URL,
+                                        existing: [String: URL]) -> Set<String> {
+        var held = Set(sourceNames.filter { existing[$0] != nil })
+        func identity(_ url: URL) -> String? {
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { return nil }
+            return "\(info.st_dev):\(info.st_ino)"
+        }
+        var byIdentity: [String: [String]]?
+        for name in sourceNames.sorted() where existing[name] == nil {
+            guard let wanted = identity(target.appendingPathComponent(name)) else { continue }
+            if byIdentity == nil {
+                byIdentity = Dictionary(grouping: existing.keys) { identity(existing[$0]!) ?? "" }
+            }
+            let candidates = (byIdentity?[wanted] ?? []).filter { !held.contains($0) }
+            // Hard links share an identity; take the one spelled like the source.
+            if let match = candidates.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) ?? candidates.first {
+                held.insert(match)
+            }
+        }
+        return held
+    }
+
     private static func binaryEqual(_ source: URL, _ target: URL, sourceSize: Int64?, targetSize: Int64?) throws -> Bool {
         guard let sourceSize, let targetSize, sourceSize == targetSize else { return false }
         let left = try FileHandle(forReadingFrom: source)
@@ -289,9 +315,9 @@ struct TransferPlanningService: Sendable {
         }
     }
 
-    /// Finder-like conflict names. The candidate is part of the preview and
-    /// its nil fingerprint is checked again immediately before execution, so
-    /// a racing creator can never be overwritten silently.
+    /// Finder-like conflict names. The candidate is part of the preview. If it is
+    /// taken by the time of execution, the copy or move refuses to replace the
+    /// existing item and the next free name is tried.
     static func availableRenameTarget(for target: URL) -> URL {
         let directory = target.deletingLastPathComponent()
         let ext = target.pathExtension
@@ -301,7 +327,8 @@ struct TransferPlanningService: Sendable {
             let suffix = sequence == 1 ? " copy" : " copy \(sequence)"
             let name = ext.isEmpty ? stem + suffix : stem + suffix + "." + ext
             let candidate = directory.appendingPathComponent(name)
-            if !FileManager.default.fileExists(atPath: candidate.path) { return candidate }
+            // Not fileExists: it follows links and would call a broken link's name free.
+            if (try? FileManager.default.attributesOfItem(atPath: candidate.path)) == nil { return candidate }
             sequence += 1
         }
     }
@@ -525,7 +552,7 @@ struct TransferExecutionService: Sendable {
                                 resultingURLs: resultingURLs, historySteps: steps)
     }
 
-    private static func stagedCopy(_ source: URL, to destination: URL) throws {
+    static func stagedCopy(_ source: URL, to destination: URL) throws {
         let staging = destination.deletingLastPathComponent().appendingPathComponent(".quadfinder-stage-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: staging) }
         try FileManager.default.copyItem(at: source, to: staging)
@@ -535,9 +562,7 @@ struct TransferExecutionService: Sendable {
 
     private static func trash(_ url: URL) throws -> URL? {
         do {
-            var resultingURL: NSURL?
-            try FileManager.default.trashItem(at: url, resultingItemURL: &resultingURL)
-            return resultingURL as URL?
+            return try UserLocations.trashItem(at: url)
         } catch {
             throw CocoaError(.fileWriteUnknown, userInfo: [
                 NSURLErrorKey: url, NSUnderlyingErrorKey: error,

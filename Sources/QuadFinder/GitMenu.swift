@@ -218,7 +218,8 @@ struct GitContextMenuSection: View {
     }
 }
 
-/// TortoiseGit-style mark on the lower right of a file icon. Clean files show none.
+/// TortoiseGit-style mark on the lower right of a file icon. Committed files show a green
+/// check; ignored items, `.git` and items outside a repository show none.
 final class GitBadgeView: NSImageView {
     @MainActor
     static func install(on icon: NSImageView, scale: CGFloat = 0.6) -> GitBadgeView {

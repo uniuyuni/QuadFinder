@@ -202,14 +202,21 @@ struct ComparisonServiceTests {
         defer { try? FileManager.default.removeItem(at: base) }
         try Data(repeating: 7, count: 4_000_000).write(to: source.appendingPathComponent("large.bin"))
         try Data(repeating: 7, count: 4_000_000).write(to: target.appendingPathComponent("large.bin"))
+        // Progress is reported after 128 entries; these sort before large.bin, so work remains then.
+        for index in 0..<128 {
+            try Data([7]).write(to: source.appendingPathComponent(String(format: "%03d.txt", index)))
+        }
         let request = ComparisonRequest(
             sourcePaneID: UUID(), targetPaneID: UUID(), sourceURL: source, targetURL: target,
             sourceBookmark: nil, targetBookmark: nil, usesChecksums: true
         )
-        let task = Task { try await FolderComparisonService().compare(request) { _ in } }
-        task.cancel()
         var cancelled = false
-        do { _ = try await task.value } catch is CancellationError { cancelled = true }
+        do {
+            // Cancels this test's own task in the middle of the comparison.
+            _ = try await FolderComparisonService().compare(request) { _ in
+                withUnsafeCurrentTask { $0?.cancel() }
+            }
+        } catch is CancellationError { cancelled = true }
         #expect(cancelled)
     }
 }
@@ -394,11 +401,11 @@ private actor CloudChecksumCounter {
 
 struct DirectoryCacheTests {
     @Test func inFlightLoadIsDeduplicatedAndConsumerCancellationDoesNotCancelOthers() async throws {
-        let cache = DirectoryListingCache()
+        let cache = DirectoryListingCache(ttl: 3600)
         let counter = CacheLoadCounter()
         let key = DirectoryListingKey(url: URL(fileURLWithPath: "/tmp/cache-test"), showsHiddenFiles: false)
         let first = Task { try await cache.entries(for: key) { try await counter.load() } }
-        try await Task.sleep(for: .milliseconds(5))
+        while await counter.count() == 0 { try await Task.sleep(for: .milliseconds(1)) }
         let second = Task { try await cache.entries(for: key) { try await counter.load() } }
         first.cancel()
         _ = try? await first.value
@@ -408,7 +415,8 @@ struct DirectoryCacheTests {
     }
 
     @Test func bypassAndTTLProduceFreshListingsWithoutOldGenerationOverwrite() async throws {
-        let cache = DirectoryListingCache(ttl: 0.03)
+        // Long enough that no entry expires while the test runs, however busy the machine is.
+        let cache = DirectoryListingCache(ttl: 3600)
         let key = DirectoryListingKey(url: URL(fileURLWithPath: "/tmp/cache-fresh"), showsHiddenFiles: false)
         let counter = CacheLoadCounter()
 
@@ -419,17 +427,26 @@ struct DirectoryCacheTests {
         _ = try await cache.entries(for: key, bypassCache: true) { try await counter.load() }
         #expect(await counter.count() == 2)
 
-        try await Task.sleep(for: .milliseconds(40))
-        _ = try await cache.entries(for: key) { try await counter.load() }
-        #expect(await counter.count() == 3)
-
         await cache.invalidate(url: key.url)
         _ = try await cache.entries(for: key) { try await counter.load() }
-        #expect(await counter.count() == 4)
+        #expect(await counter.count() == 3)
+    }
+
+    @Test func anEntryOlderThanTheTTLIsLoadedAgain() async throws {
+        let cache = DirectoryListingCache(ttl: 2)
+        let key = DirectoryListingKey(url: URL(fileURLWithPath: "/tmp/cache-expiry"), showsHiddenFiles: false)
+        let counter = CacheLoadCounter()
+
+        _ = try await cache.entries(for: key) { try await counter.load() }
+        #expect(await counter.count() == 1)
+
+        try await Task.sleep(for: .milliseconds(2100)) // past the TTL
+        _ = try await cache.entries(for: key) { try await counter.load() }
+        #expect(await counter.count() == 2)
     }
 
     @Test func freshReloadSupersedesNormalInFlightForCachedGeneration() async throws {
-        let cache = DirectoryListingCache(ttl: 10)
+        let cache = DirectoryListingCache(ttl: 3600)
         let key = DirectoryListingKey(url: URL(fileURLWithPath: "/tmp/cache-generation"), showsHiddenFiles: false)
         let item: @Sendable (String) -> FileItem = { name in
             FileItem(
@@ -437,14 +454,18 @@ struct DirectoryCacheTests {
                 modificationDate: nil, isUbiquitous: false, cloudDownloadStatus: nil
             )
         }
+        let (started, startedSignal) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseSignal) = AsyncStream.makeStream(of: Void.self)
         let old = Task {
             try await cache.entries(for: key) {
-                try await Task.sleep(for: .milliseconds(80))
+                startedSignal.yield()
+                for await _ in release { break } // still in flight until the fresh one is done
                 return [item("old")]
             }
         }
-        try await Task.sleep(for: .milliseconds(5))
+        for await _ in started { break }
         let fresh = try await cache.entries(for: key, bypassCache: true) { [item("fresh")] }
+        releaseSignal.yield()
         _ = try await old.value
         let cached = try await cache.entries(for: key) { [item("unexpected") ] }
 
@@ -453,20 +474,24 @@ struct DirectoryCacheTests {
     }
 
     @Test func rapidFreshReloadSupersedesAnOlderFreshReload() async throws {
-        let cache = DirectoryListingCache(ttl: 10)
+        let cache = DirectoryListingCache(ttl: 3600)
         let key = DirectoryListingKey(url: URL(fileURLWithPath: "/tmp/cache-rapid-fresh"), showsHiddenFiles: false)
         let item: @Sendable (String) -> FileItem = { name in
             FileItem(url: key.url.appendingPathComponent(name), isDirectory: false, size: 1,
                      modificationDate: nil, isUbiquitous: false, cloudDownloadStatus: nil)
         }
+        let (started, startedSignal) = AsyncStream.makeStream(of: Void.self)
+        let (release, releaseSignal) = AsyncStream.makeStream(of: Void.self)
         let first = Task {
             try await cache.entries(for: key, bypassCache: true) {
-                try await Task.sleep(for: .milliseconds(100))
+                startedSignal.yield()
+                for await _ in release { break } // still in flight until the newest one is done
                 return [item("stale")]
             }
         }
-        try await Task.sleep(for: .milliseconds(10))
+        for await _ in started { break }
         let newest = try await cache.entries(for: key, bypassCache: true) { [item("newest")] }
+        releaseSignal.yield()
         _ = try await first.value
         let cached = try await cache.entries(for: key) { [item("unexpected")] }
 

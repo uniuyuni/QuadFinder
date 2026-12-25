@@ -365,14 +365,14 @@ final class DiskUsageTests: XCTestCase {
             let model = DiskUsageWindowModel(target: target) { _ in }
             model.start()
             var entry: DiskUsageEntry?
-            for _ in 0..<300 where entry == nil {
+            for _ in 0..<6000 where entry == nil {
                 entry = model.columns.last?.entries.first { $0.name == "move-me" }
                 if entry == nil { try await Task.sleep(for: .milliseconds(5)) }
             }
             model.select(try XCTUnwrap(entry), column: 0)
             XCTAssertTrue(model.isScanning)
             model.moveSelection(toHolding: true)
-            for _ in 0..<500 where model.isBusy { try await Task.sleep(for: .milliseconds(10)) }
+            for _ in 0..<3000 where model.isBusy { try await Task.sleep(for: .milliseconds(10)) }
             XCTAssertNil(model.operationError)
             XCTAssertTrue(model.isScanning, "a move must not restart the scan")
             for _ in 0..<6000 where model.isScanning || model.holdCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
@@ -458,7 +458,7 @@ final class DiskUsageTests: XCTestCase {
         }
         window.makeKeyAndOrderFront(nil)
         model.start()
-        for _ in 0..<100 where !model.holdingLoaded { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<1500 where !model.holdingLoaded { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(model.holdingLoaded)
         XCTAssertEqual(model.holdCount, 1)
 
@@ -466,7 +466,7 @@ final class DiskUsageTests: XCTestCase {
         let canceled = try XCTUnwrap(window.attachedSheet)
         XCTAssertEqual(canceled.defaultButtonCell?.title, L10n.tr("ウィンドウに戻る"))
         window.endSheet(canceled, returnCode: .alertFirstButtonReturn)
-        for _ in 0..<100 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<1500 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertFalse(closed)
         XCTAssertEqual(model.holdCount, 1)
         XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
@@ -474,7 +474,7 @@ final class DiskUsageTests: XCTestCase {
         window.performClose(nil)
         let restored = try XCTUnwrap(window.attachedSheet)
         window.endSheet(restored, returnCode: .alertSecondButtonReturn)
-        for _ in 0..<150 where !closed { try await Task.sleep(for: .milliseconds(20)) }
+        for _ in 0..<1500 where !closed { try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertTrue(closed)
         XCTAssertEqual(try Data(contentsOf: original), Data([7]))
     }

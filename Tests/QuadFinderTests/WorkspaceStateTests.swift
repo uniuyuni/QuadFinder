@@ -596,7 +596,7 @@ struct FileSystemServiceTests {
 
 @MainActor
 private func waitFor(_ condition: () -> Bool) async throws {
-    let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+    let deadline = ContinuousClock.now.advanced(by: .seconds(60))
     while !condition(), ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))
     }

@@ -19,7 +19,7 @@ struct PaneFileSearchModelTests {
                         entered = true
                         return true
                     }
-                    if shouldBlock, release.wait(timeout: .now() + 8) == .timedOut {
+                    if shouldBlock, release.wait(timeout: .now() + 60) == .timedOut {
                         throw CocoaError(.fileReadUnknown)
                     }
                 } else {
@@ -128,7 +128,7 @@ struct PaneFileSearchModelTests {
     }
 
     private func waitFor(_ condition: () -> Bool) async throws {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         while !condition(), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }

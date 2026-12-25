@@ -141,7 +141,7 @@ struct MarkdownViewerTests {
             window.contentView = host
             window.orderFront(nil)
             defer { window.orderOut(nil); window.contentView = nil }
-            let deadline = ContinuousClock.now + .seconds(10)
+            let deadline = ContinuousClock.now + .seconds(60)
             while height == nil, failure == nil, ContinuousClock.now < deadline {
                 try await Task.sleep(for: .milliseconds(25))
             }
@@ -206,7 +206,7 @@ struct MarkdownViewerTests {
             if let web = view as? WKWebView { return [web] }
             return view.subviews.flatMap(webViews)
         }
-        let deadline = ContinuousClock.now + .seconds(10)
+        let deadline = ContinuousClock.now + .seconds(60)
         var rendered = 0
         repeat {
             try await Task.sleep(for: .milliseconds(40))

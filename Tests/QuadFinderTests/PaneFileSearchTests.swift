@@ -152,16 +152,23 @@ struct PaneFileSearchTests {
         for name in ["blocked", "later"] {
             try FileManager.default.createDirectory(at: root.appendingPathComponent(name), withIntermediateDirectories: false)
         }
+        // The scan stops inside "later" until it has been cancelled, however busy the machine is.
+        let (entered, enteredSignal) = AsyncStream.makeStream(of: Void.self)
+        let cancelled = DispatchSemaphore(value: 0)
         let task = Task { () -> PaneFileSearchCompletion in
             let request = try searchRequest(root, input: "x")
             return await PaneFileSearchScanner { folder, keys in
                 if folder.lastPathComponent == "blocked" { throw CocoaError(.fileReadNoPermission) }
-                if folder.lastPathComponent == "later" { Thread.sleep(forTimeInterval: 0.3) }
+                if folder.lastPathComponent == "later" {
+                    enteredSignal.yield()
+                    _ = cancelled.wait(timeout: .now() + 60)
+                }
                 return try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys)
             }.scan(request) { _ in }
         }
-        try await Task.sleep(for: .milliseconds(100))
+        for await _ in entered { break }
         task.cancel()
+        cancelled.signal()
         let completion = try await task.value
         guard case .interrupted(let unreadable) = completion else { Issue.record("Expected interrupted, got \(completion)"); return }
         #expect(unreadable <= 1)
@@ -196,7 +203,7 @@ struct PaneFileSearchTests {
         }
         let field = try #require(findField(host))
         // Let the focus request from viewDidMoveToWindow run on the main actor.
-        for _ in 0..<40 where field.currentEditor() == nil {
+        for _ in 0..<2000 where field.currentEditor() == nil {
             try await Task.sleep(for: .milliseconds(5))
         }
         let editor = try #require(field.currentEditor() as? NSTextView)

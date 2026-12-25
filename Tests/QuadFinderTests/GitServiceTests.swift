@@ -217,7 +217,7 @@ import Testing
     }
 
     private func wait(_ condition: () -> Bool) async {
-        for _ in 0..<100 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
+        for _ in 0..<1200 where !condition() { try? await Task.sleep(for: .milliseconds(50)) }
     }
 
     @Test func everyRepositoryFolderInAListGetsItsBadge() async throws {
@@ -260,7 +260,8 @@ import Testing
         // Like the table: every change of the store redraws, and a redraw asks each row again.
         let redraw = store.objectWillChange.sink { Task { @MainActor in _ = store.state(for: file) } }
         _ = store.state(for: file)
-        try await Task.sleep(for: .seconds(1))
+        await wait { runs(log) >= 1 }
+        try await Task.sleep(for: .seconds(1)) // nothing to wait for: this is the time a retry would need to show
         withExtendedLifetime(redraw) { #expect(runs(log) == 1) }
     }
 
@@ -277,9 +278,12 @@ import Testing
         for _ in 0..<5 { _ = store.state(for: file) } // plain redraws, no change notification
         try await Task.sleep(for: .milliseconds(300))
         #expect(runs(log) == 1)
-        NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: FileURLIdentity.canonical(repo))
-        _ = store.state(for: file)
-        await wait { runs(log) >= 2 }
+        // The change is repeated: one reported before the failure was recorded would not ask again.
+        await wait {
+            NotificationCenter.default.post(name: .quadFinderDirectoryDidChange, object: FileURLIdentity.canonical(repo))
+            _ = store.state(for: file)
+            return runs(log) >= 2
+        }
         #expect(runs(log) >= 2)
     }
 
@@ -367,10 +371,14 @@ import Testing
 
     /// A fake `git` that takes `seconds` and then prints a clean status.
     private func makeSlowGit(seconds: Double) throws -> (folder: URL, git: GitService) {
+        try makeFakeGit("sleep \(seconds)")
+    }
+
+    private func makeFakeGit(_ body: String) throws -> (folder: URL, git: GitService) {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         let script = folder.appendingPathComponent("fakegit")
-        try Data("#!/bin/sh\nsleep \(seconds)\nprintf '# branch.head main\\0'\n".utf8).write(to: script)
+        try Data("#!/bin/sh\n\(body)\nprintf '# branch.head main\\0'\n".utf8).write(to: script)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
         return (folder, GitService(executable: script))
     }
@@ -392,7 +400,7 @@ import Testing
         }
         let store = GitStatusStore(git: git)
         for repository in repositories { _ = store.state(for: repository) } // what a pane does for its rows
-        await wait(upTo: 30) { store.statuses.count == many }
+        await wait(upTo: 120) { store.statuses.count == many }
         #expect(store.statuses.count == many)
     }
 
@@ -403,23 +411,31 @@ import Testing
         for _ in 0..<many {
             Task { if (try? await git.run(["status"], in: folder)) != nil { finished += 1 } }
         }
-        await wait(upTo: 30) { finished == many }
+        await wait(upTo: 120) { finished == many }
         #expect(finished == many)
     }
 
     @Test func slowGitsDoNotHoldUpOtherBackgroundWork() async throws {
-        let (folder, git) = try makeSlowGit(seconds: 1)
+        // These gits run until the test lets them go (or give up after about 90 s, so that nothing hangs).
+        let (folder, git) = try makeFakeGit("""
+            echo run >> "$(dirname "$0")/started"
+            i=0; while [ ! -e "$(dirname "$0")/release" ] && [ $i -lt 1800 ]; do sleep 0.05; i=$((i+1)); done
+            """)
         defer { try? FileManager.default.removeItem(at: folder) }
         var finished = 0
         for _ in 0..<many { Task { _ = try? await git.run(["status"], in: folder); finished += 1 } }
-        try await Task.sleep(for: .milliseconds(300)) // the gits are running now
+        let started = folder.appendingPathComponent("started")
+        await wait(upTo: 30) { // the gits are running now
+            (try? String(contentsOf: started, encoding: .utf8))?.split(separator: "\n").count ?? 0 >= min(4, many)
+        }
         var otherWorkDone = false
         // Stands for a pane reading its folder, which runs at this priority (FinderInteractionModels.swift).
         Task { otherWorkDone = await Task.detached(priority: .userInitiated) { true }.value }
-        await wait(upTo: 2) { otherWorkDone }
+        await wait(upTo: 30) { otherWorkDone }
         #expect(otherWorkDone)
-        #expect(finished < many) // the gits were still going while the other work finished
-        await wait(upTo: 60) { finished == many } // let them end before the fake git is removed
+        #expect(finished == 0) // every git was still going while the other work finished
+        try Data().write(to: folder.appendingPathComponent("release"))
+        await wait(upTo: 120) { finished == many } // let them end before the fake git is removed
     }
 }
 

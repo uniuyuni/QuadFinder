@@ -81,7 +81,14 @@ extension WorkspaceStore {
     }
 
     func handleTransferFailure(_ operation: PendingFileOperation, error: Error, committed: Bool) -> PendingFileOperation? {
-        guard operation.kind != .sync, operation.historyReplay == nil else { return nil }
+        // Undo, redo and synchronization may be started from a place which is closed by the
+        // time they fail, or from the history sheet, and the queue panel may be hidden, so
+        // say so in an alert, which whichever is in front shows.
+        guard operation.kind != .sync, operation.historyReplay == nil,
+              operation.transferPlan?.policy != .synchronize else {
+            reportFileAccessFailure(L10n.tr("ファイル操作に失敗しました。"), error: error)
+            return nil
+        }
         guard FileAccessFailure.isPermissionDenied(error) else {
             if operation.transferPlan == nil {
                 report(L10n.tr("ファイル操作に失敗しました。"), error: error)

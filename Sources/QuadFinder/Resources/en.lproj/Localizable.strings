@@ -622,3 +622,10 @@
 "Git を使う（アイコンの状態マークと右クリックの Git メニュー）" = "Use Git (status marks on icons and the Git context menu)";
 "git のパス" = "git path";
 "オフにすると git を一切実行しません。" = "When off, git is never run.";
+"このページには UTF-8 として読めないバイトがあるため編集できません" = "This page has bytes which are not valid UTF-8, so it cannot be edited";
+"自動保存に失敗しました: %@" = "Autosave failed: %@";
+"ファイルが外部で変更されたため保存できません。" = "The file was changed by another application, so it cannot be saved.";
+"この種類のファイルは保存できません。" = "This kind of file cannot be saved.";
+"%1$lld項目中%2$lld項目を取り消した後に失敗しました: %3$@" = "Of %1$lld items, undo failed after %2$lld: %3$@";
+"%1$lld項目中%2$lld項目をやり直した後に失敗しました: %3$@" = "Of %1$lld items, redo failed after %2$lld: %3$@";
+"「%@」を開けません: %@" = "Cannot open “%@”: %@";

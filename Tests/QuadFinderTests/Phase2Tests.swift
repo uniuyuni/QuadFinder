@@ -254,6 +254,7 @@ private actor ScriptedFileOperator: FileOperating {
     func perform(_ operation: PendingFileOperation) async throws {
         let name = operation.targetDirectoryURL.lastPathComponent
         if name == "slow" { try await Task.sleep(for: .milliseconds(80)) }
+        if name == "endless" { try await Task.sleep(for: .seconds(60)) }
         if name == "fail" { throw StubFailure.intentional }
         try Task.checkCancellation()
         completedTargets.append(name)
@@ -305,7 +306,8 @@ struct OperationQueueTests {
     @Test func runningCancellationIsBestEffortAndReachesCancelledState() async {
         let stub = ScriptedFileOperator()
         let queue = FileOperationQueue(fileSystem: stub)
-        let id = queue.enqueue(operation(target: "slow"))
+        // "endless" only ends by being cancelled, however late the cancel arrives.
+        let id = queue.enqueue(operation(target: "endless"))
         while queue.jobs.first?.status == .queued { await Task.yield() }
         queue.cancel(id)
         await queue.waitUntilIdle()

@@ -18,7 +18,7 @@ final class PaneSetStore: ObservableObject {
         if let directoryURL {
             self.directoryURL = directoryURL
         } else {
-            let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            let base = UserLocations.applicationSupport!
             self.directoryURL = base.appendingPathComponent("QuadFinder/PaneSets", isDirectory: true)
         }
         reload()

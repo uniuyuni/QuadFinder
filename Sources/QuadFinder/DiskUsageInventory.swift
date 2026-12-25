@@ -176,7 +176,7 @@ struct DiskUsageTarget: Sendable {
             let system = try DiskUsageScope(root: deviceURL, name: L10n.tr("システム領域"), readOnly: true)
             let dataURL = URL(fileURLWithPath: "/System/Volumes/Data", isDirectory: true)
             let dataMount = DiskUsageScope.mountRoot(for: dataURL)
-            let userSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+            let userSupport = UserLocations.applicationSupport?
                 .appendingPathComponent("QuadFinder", isDirectory: true)
                 .appendingPathComponent("DiskUsageHolding", isDirectory: true)
             let support = userSupport.map { url in

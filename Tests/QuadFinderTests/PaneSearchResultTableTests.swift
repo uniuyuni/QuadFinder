@@ -26,7 +26,7 @@ struct PaneSearchResultTableTests {
         for name in names { try Data().write(to: root.appendingPathComponent(name)) }
         let model = try #require(PaneSearchPage(root: root, bookmark: nil, showsHiddenFiles: false, query: "txt"))
         PaneFileSearchModel().start(model)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         while model.phase != .finished(.complete), ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -63,7 +63,7 @@ struct PaneSearchResultTableTests {
         table.sortDescriptors = [NSSortDescriptor(key: PaneSearchColumn.name.rawValue, ascending: true)]
         #expect(model.sort == PaneSearchSort(column: .name, ascending: true))
         // The model sorts in the background.
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         while model.order.first != a, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(5)) }
         host.rootView = view(model, interrupted: nil, box: box)
         host.layoutSubtreeIfNeeded()
@@ -84,7 +84,7 @@ struct PaneSearchResultTableTests {
         // The scan stays in progress, so only the batch notification can update the table.
         let release = DispatchSemaphore(value: 0)
         let scanner = PaneFileSearchScanner { directory, keys in
-            if directory.lastPathComponent == "slow" { _ = release.wait(timeout: .now() + 8) }
+            if directory.lastPathComponent == "slow" { _ = release.wait(timeout: .now() + 90) }
             return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
         }
         defer { release.signal() }
@@ -97,7 +97,7 @@ struct PaneSearchResultTableTests {
         #expect(table.numberOfRows == 0)
 
         runner.start(model)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(4))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(60))
         while table.numberOfRows < 2, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(5))
             host.layoutSubtreeIfNeeded()

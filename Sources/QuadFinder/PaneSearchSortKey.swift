@@ -68,8 +68,8 @@ struct PaneSearchSortKey: Sendable {
         return nil
     }
 
-    /// Sorts positions of `texts` in `localizedStandardCompare` order (ties by
-    /// position). The keys are packed into one buffer first, so comparisons touch
+    /// Sorts positions of `texts` in `localizedStandardCompare` order, except for the
+    /// width variants described above (ties by position). The keys are packed into one buffer first, so comparisons touch
     /// no reference counts; only undecided pairs call the system compare.
     static func sorted(_ indices: [Int], texts: [String], keys: [Self], ascending: Bool) -> [Int] {
         var bytes: [UInt8] = []

@@ -13,6 +13,8 @@ struct HistoryReplayPlan: Sendable {
 
 struct OperationHistoryView: View {
     @ObservedObject var store: OperationHistoryStore
+    /// Shown here because an alert of the window behind this sheet waits until it is closed.
+    @Binding var error: UserFacingError?
     let undo: () -> Void
     let redo: () -> Void
     @Environment(\.dismiss) private var dismiss
@@ -43,6 +45,7 @@ struct OperationHistoryView: View {
             }
             HStack { Button(L10n.tr("履歴を消去"), role: .destructive) { store.clear() }; Spacer() }
         }.padding().frame(minWidth: 650, minHeight: 420)
+        .errorAlert($error)
     }
 }
 
@@ -138,7 +141,8 @@ final class OperationHistoryStore: ObservableObject {
     }
 
     var nextUndo: OperationHistoryEntry? { entries.last { !$0.isUndone && $0.undoable } }
-    var nextRedo: OperationHistoryEntry? { entries.last { $0.isUndone && $0.undoable } }
+    // Undone newest first, so the oldest undone entry is the one to redo.
+    var nextRedo: OperationHistoryEntry? { entries.first { $0.isUndone && $0.undoable } }
 
     func record(_ entry: OperationHistoryEntry) {
         // A new branch invalidates redo history.
@@ -152,10 +156,46 @@ final class OperationHistoryStore: ObservableObject {
 
     func undo() throws {
         guard let entry = nextUndo, let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
-        try entry.steps.reversed().forEach(validateInverse)
-        for step in entry.steps.reversed() { try applyInverse(step) }
+        var done = 0
+        do {
+            try entry.steps.reversed().forEach(validateInverse)
+            for step in entry.steps.reversed() { try applyInverse(step); done += 1 }
+        } catch {
+            guard done > 0 else { throw giveUpIfStuck(index, error) }
+            // Steps are undone from the last one; those are now redoable by themselves.
+            let finished = part(of: entry, steps: Array(entry.steps.suffix(done)), isUndone: true)
+            entries[index] = part(of: entry, steps: Array(entry.steps.dropLast(done)), isUndone: false,
+                                  id: entry.id, reason: error.localizedDescription)
+            entries.insert(finished, at: index + 1)
+            save()
+            throw HistoryError.partialUndo(done, entry.steps.count, error)
+        }
         entries[index].isUndone = true
+        entries[index].reason = nil
         save()
+    }
+
+    /// What is left of an entry after a partial undo or redo can be tried once more. If that
+    /// changes nothing either, it is set aside so the rest of the history stays usable.
+    /// A step which failed halfway and was put back counts as a first failure too.
+    private func giveUpIfStuck(_ index: Int, _ error: Error) -> Error {
+        var cause = error
+        var interrupted = false
+        if case HistoryError.interrupted(let underlying) = error { cause = underlying; interrupted = true }
+        if entries[index].reason != nil { entries[index].undoable = false }
+        else if !interrupted { return cause }
+        entries[index].reason = cause.localizedDescription
+        save()
+        return cause
+    }
+
+    private func part(of entry: OperationHistoryEntry, steps: [HistoryStep], isUndone: Bool,
+                      id: UUID = UUID(), reason: String? = nil) -> OperationHistoryEntry {
+        OperationHistoryEntry(id: id, timestamp: entry.timestamp, kind: entry.kind,
+                              summary: entry.summary.hasSuffix(L10n.tr("（一部完了）")) ? entry.summary : entry.summary + L10n.tr("（一部完了）"),
+                              steps: steps, itemCount: steps.count, byteCount: entry.byteCount,
+                              sourceBookmark: entry.sourceBookmark, targetBookmark: entry.targetBookmark,
+                              isUndone: isUndone, undoable: true, reason: reason)
     }
 
     func replay(_ plan: HistoryReplayPlan) throws {
@@ -180,11 +220,21 @@ final class OperationHistoryStore: ObservableObject {
 
     func redo() throws {
         guard let entry = nextRedo, let index = entries.firstIndex(where: { $0.id == entry.id }) else { return }
-        try entry.steps.forEach(validateForward)
         var replayed: [HistoryStep] = []
-        for step in entry.steps { replayed.append(try applyForward(step)) }
+        do {
+            try entry.steps.forEach(validateForward)
+            for step in entry.steps { replayed.append(try applyForward(step)) }
+        } catch {
+            guard !replayed.isEmpty else { throw giveUpIfStuck(index, error) }
+            entries[index] = part(of: entry, steps: Array(entry.steps.dropFirst(replayed.count)), isUndone: true,
+                                  id: entry.id, reason: error.localizedDescription)
+            entries.insert(part(of: entry, steps: replayed, isUndone: false), at: index)
+            save()
+            throw HistoryError.partialRedo(replayed.count, entry.steps.count, error)
+        }
         entries[index].steps = replayed
         entries[index].isUndone = false
+        entries[index].reason = nil
         save()
     }
 
@@ -237,16 +287,16 @@ final class OperationHistoryStore: ObservableObject {
         switch step {
         case .created(let url):
             guard FileManager.default.fileExists(atPath: url.path) else { throw HistoryError.stale(url) }
-            var result: NSURL?; try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+            _ = try UserLocations.trashItem(at: url)
         case .copied(_, let target, _, let targetFingerprint),
              .duplicated(_, let target, _, let targetFingerprint),
              .symbolicLink(_, let target, let targetFingerprint),
              .alias(_, let target, let targetFingerprint):
             guard HistoryFingerprint.capture(target) == targetFingerprint else { throw HistoryError.stale(target) }
-            var result: NSURL?; try FileManager.default.trashItem(at: target, resultingItemURL: &result)
+            _ = try UserLocations.trashItem(at: target)
         case .createdDirectory(let target):
             guard FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.stale(target) }
-            var result: NSURL?; try FileManager.default.trashItem(at: target, resultingItemURL: &result)
+            _ = try UserLocations.trashItem(at: target)
         case .removedEmptyDirectory(let directory, let permissions):
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                     attributes: [.posixPermissions: permissions])
@@ -261,11 +311,20 @@ final class OperationHistoryStore: ObservableObject {
                   FileManager.default.fileExists(atPath: oldTrashURL.path) else { throw HistoryError.unrestorable(target) }
             if movesSource {
                 guard !FileManager.default.fileExists(atPath: source.path) else { throw HistoryError.conflict(source) }
-                try FileManager.default.moveItem(at: target, to: source)
-            } else {
-                var removed: NSURL?; try FileManager.default.trashItem(at: target, resultingItemURL: &removed)
             }
-            try FileManager.default.moveItem(at: oldTrashURL, to: target)
+            var newItem: URL? // where the replacing item went, once it has been set aside
+            do {
+                if movesSource {
+                    try FileManager.default.moveItem(at: target, to: source)
+                    newItem = source
+                } else {
+                    newItem = try UserLocations.trashItem(at: target)
+                }
+                try FileManager.default.moveItem(at: oldTrashURL, to: target)
+            } catch {
+                if let newItem { try? FileManager.default.moveItem(at: newItem, to: target) }
+                throw HistoryError.interrupted(error)
+            }
         case .edited(let file, let before, _, _, let afterFP):
             guard HistoryFingerprint.capture(file) == afterFP else { throw HistoryError.stale(file) }
             try restoreTextBackup(before, to: file)
@@ -306,18 +365,24 @@ final class OperationHistoryStore: ObservableObject {
             return .alias(source: source, target: target, targetFingerprint: targetFP)
         case .trashed(let original, _):
             guard FileManager.default.fileExists(atPath: original.path) else { throw HistoryError.stale(original) }
-            var result: NSURL?; try FileManager.default.trashItem(at: original, resultingItemURL: &result)
-            return .trashed(original: original, trashURL: result as URL?)
+            return .trashed(original: original, trashURL: try UserLocations.trashItem(at: original))
         case .replaced(let source, let target, _, let sourceFingerprint, _, let movesSource):
             guard HistoryFingerprint.capture(source, includesPackageContents: true) == sourceFingerprint,
                   FileManager.default.fileExists(atPath: target.path) else { throw HistoryError.stale(source) }
-            var old: NSURL?; try FileManager.default.trashItem(at: target, resultingItemURL: &old)
-            if movesSource { try FileManager.default.moveItem(at: source, to: target) }
-            else { try FileManager.default.copyItem(at: source, to: target) }
+            let old = try UserLocations.trashItem(at: target)
+            do {
+                if movesSource { try FileManager.default.moveItem(at: source, to: target) }
+                else { try TransferExecutionService.stagedCopy(source, to: target) }
+            } catch {
+                if let old, !FileManager.default.fileExists(atPath: target.path) {
+                    try? FileManager.default.moveItem(at: old, to: target)
+                }
+                throw HistoryError.interrupted(error)
+            }
             guard let newFP = HistoryFingerprint.capture(target, includesPackageContents: true) else {
                 throw HistoryError.stale(target)
             }
-            return .replaced(source: source, target: target, oldTrashURL: old as URL?,
+            return .replaced(source: source, target: target, oldTrashURL: old,
                              sourceFingerprint: sourceFingerprint, newFingerprint: newFP, movesSource: movesSource)
         case .edited(let file, _, let after, let beforeFP, let afterFP):
             guard HistoryFingerprint.capture(file) == beforeFP else { throw HistoryError.stale(file) }
@@ -355,15 +420,23 @@ final class OperationHistoryStore: ObservableObject {
     }
 
     private static func defaultURL() -> URL? {
-        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+        UserLocations.applicationSupport?
             .appendingPathComponent("QuadFinder", isDirectory: true).appendingPathComponent("operation-history.json")
     }
 }
 
 enum HistoryError: LocalizedError {
     case stale(URL), conflict(URL), unrestorable(URL), orderChanged
+    case partialUndo(Int, Int, Error), partialRedo(Int, Int, Error)
+    /// One step failed after it had changed something.
+    case interrupted(Error)
     var errorDescription: String? {
         switch self {
+        case .interrupted(let error): error.localizedDescription
+        case .partialUndo(let done, let total, let error):
+            L10n.format("%1$lld項目中%2$lld項目を取り消した後に失敗しました: %3$@", Int64(total), Int64(done), error.localizedDescription)
+        case .partialRedo(let done, let total, let error):
+            L10n.format("%1$lld項目中%2$lld項目をやり直した後に失敗しました: %3$@", Int64(total), Int64(done), error.localizedDescription)
         case .stale(let u): L10n.format("操作後に項目が変更または削除されています: %@", u.path)
         case .conflict(let u): L10n.format("復元先に同名項目があるため中止しました: %@", u.path)
         case .unrestorable(let u): L10n.format("この項目は安全に復元できません: %@", u.path)

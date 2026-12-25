@@ -261,7 +261,7 @@ struct GitRevertPlan {
             try manager.createDirectory(at: folder, withIntermediateDirectories: true)
             let copy = folder.appendingPathComponent(L10n.format("%@（元に戻す前）", file.lastPathComponent))
             try manager.copyItem(at: file, to: copy)
-            try manager.trashItem(at: copy, resultingItemURL: nil)
+            _ = try UserLocations.trashItem(at: copy)
             try? manager.removeItem(at: folder)
         }
     }

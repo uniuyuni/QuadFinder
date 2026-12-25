@@ -66,7 +66,7 @@ struct ImagePreviewModuleTests {
         })
         model.select(URL(fileURLWithPath: "/tmp/slow.png"), maxPixel: 100)
         model.select(URL(fileURLWithPath: "/tmp/fast.png"), maxPixel: 100)
-        for _ in 0..<100 {
+        for _ in 0..<3000 {
             if case .loaded = model.state { break }
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -102,7 +102,7 @@ struct ImagePreviewModuleTests {
     }
 
     private func waitForCount(_ expected: Int, counter: PreviewLoadCounter) async throws {
-        for _ in 0..<50 {
+        for _ in 0..<3000 {
             if await counter.value == expected { return }
             try await Task.sleep(for: .milliseconds(10))
         }

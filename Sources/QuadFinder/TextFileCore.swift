@@ -253,10 +253,10 @@ struct ExternalFileStamp: Equatable, Sendable {
     let modificationSeconds: Int64
     let modificationNanoseconds: Int64
 
-    static func capture(at url: URL) throws -> Self {
+    static func capture(at url: URL, followsLinks: Bool = true) throws -> Self {
         var info = stat()
         let status = url.withUnsafeFileSystemRepresentation { path in
-            fstatat(AT_FDCWD, path, &info, 0)
+            fstatat(AT_FDCWD, path, &info, followsLinks ? 0 : AT_SYMLINK_NOFOLLOW)
         }
         guard status == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -289,9 +289,16 @@ enum ExternalFileState: Equatable, Sendable {
     }
 }
 
-enum SafeTextSaveError: Error, Equatable {
+enum SafeTextSaveError: LocalizedError, Equatable {
     case externalConflict(ExternalFileState)
     case unsupportedFileType
+
+    var errorDescription: String? {
+        switch self {
+        case .externalConflict: L10n.tr("ファイルが外部で変更されたため保存できません。")
+        case .unsupportedFileType: L10n.tr("この種類のファイルは保存できません。")
+        }
+    }
 }
 
 enum SafeAtomicFileWriter {

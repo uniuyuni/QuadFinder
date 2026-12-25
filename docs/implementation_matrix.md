@@ -25,11 +25,11 @@
 | Window scope | 3 | 実装済み | 単一`Window` scene。共有stateを持つ複製Windowを禁止 |
 | 細い境界とマウス操作 | 4 | 実装済み | visible 2pt／hit 10pt、NSView cursor rect、18pt全幅List、非消費event routing、行／空白部クリック |
 | Finder基本操作 | 4 | 実装済み | 4表示共通action model/menu、Command+C/X/V、clipboard減光、Space Quick Look、確認なしTrash、Get Info |
-| サイドバー・外部変更監視 | 4 | 実装済み | bookmark付きfavorite、既定100pt、非表示中の幅保持、全section共通20pt行・12pt文字・16pt icon、既定SF Symbolのappearance対応accent tintとcustom NSWorkspace color icon、グローバル座標基準の無振動リサイズ、mount通知、Trash、取り出し可能デバイスのeject UI・busy/error処理、成功時に該当全ペインをhomeへ復帰、device/recent-folder行はFinder準拠file-operation drop、Favoritesは単一NSTableViewが選択・private reorder・標準挿入線・row-on file operationを所有しfolder追加とfile拒否を分離、上端・左端・全幅固定の決定論的container geometry、150ms debounce |
+| サイドバー・外部変更監視 | 4 | 実装済み | bookmark付きfavorite、既定100pt、非表示中の幅保持、全section共通24pt行・13pt文字・16pt icon、既定SF Symbolのappearance対応accent tintとcustom NSWorkspace color icon、グローバル座標基準の無振動リサイズ、mount通知、Trash、取り出し可能デバイスのeject UI・busy/error処理、成功時に該当全ペインをhomeへ復帰、device/recent-folder行はFinder準拠file-operation drop、Favoritesは単一NSTableViewが選択・private reorder・標準挿入線・row-on file operationを所有しfolder追加とfile拒否を分離、上端・左端・全幅固定の決定論的container geometry、150ms debounce |
 | 比較コピー・移動 | 4 | 実装済み | 専用sheet、4ポリシー、action summary、個別選択、stale再検証、Window Queue |
 | パンくず・ステータス行 | 4 | 実装済み | 各階層へ移動／パスコピー、項目・選択・容量表示 |
 | 4表示形式 | 4 | 実装済み | 全幅リスト、アイコン、任意深度カラム、lazy任意深度ツリー、symlink展開防止、ツリー展開状態に同期する右／下矢印、狭幅対応表示メニュー |
-| Trash／symbolic link D&D | 4 | 実装済み | AppKit優先Trash destination、内部／外部payload、Command+Option link、全件競合preflight |
+| Trash／エイリアス D&D | 4 | 実装済み | AppKit優先Trash destination、内部／外部payload、Command+Optionでエイリアス作成、同名があれば別名で作成 |
 | バージョン | 4 | 実装済み | `AppVersion.swift`と標準About panel |
 | Sidebar履歴・列ソート | 5 | 実装済み | 最近のfolder/file永続履歴、List/Treeにfile論理size・更新日時・iCloud状態を表示、共通sort、タブ単位保存 |
 | 外部drag・進捗 | 5 | 実装済み | native file URL provider、link cursor、右上Queue summary |
@@ -44,7 +44,7 @@
 
 ## 自動テスト範囲
 
-2026-07-13統合検証: `swift build`成功、35スイート・223テスト成功、失敗0件。テキストencoding/newline、安全atomic保存・外部競合、1GB疎ファイルbounded read、Piece Table Undo/Redo/stream、段階行索引・ページ跨ぎ検索、module migration、テキスト保存履歴、Cmd-S/A responder routing、全選択fallback、未保存切替・閉鎖state machine、AppKit editor破棄・再生成後の通常入力／矢印キー回帰、画像・Hex・テキスト共通のサイドモジュール幅ポリシーと旧テキスト幅移行、タブメニューindicator重複防止、ツリー矢印の展開・閉鎖・reload同期、ペイン全域double-click monitorのselection fallback排除とcontent URL限定pointer-open、リスト／カラム／ツリーの名前実描画領域geometry、単一native Favorites tableによる0/1/5/20件の20pt高さ・上端/左端/全幅geometry、16pt icon・文字baseline、light/dark/selected tint・custom color icon、20回高速reorder・永続化・row-on／insertion分離・external folder追加／file拒否、Sidebar row transfer／TrashとFinder modifier/volume matrixを含む。
+2026-07-13統合検証: `swift build`成功、35スイート・223テスト成功、失敗0件。テキストencoding/newline、安全atomic保存・外部競合、1GB疎ファイルbounded read、Piece Table Undo/Redo/stream、段階行索引・ページ跨ぎ検索、module migration、テキスト保存履歴、Cmd-S/A responder routing、全選択fallback、未保存切替・閉鎖state machine、AppKit editor破棄・再生成後の通常入力／矢印キー回帰、画像・Hex・テキスト共通のサイドモジュール幅ポリシーと旧テキスト幅移行、タブメニューindicator重複防止、ツリー矢印の展開・閉鎖・reload同期、ペイン全域double-click monitorのselection fallback排除とcontent URL限定pointer-open、リスト／カラム／ツリーの名前実描画領域geometry、単一native Favorites tableによる0/1/5/20件の24pt高さ・上端/左端/全幅geometry、16pt icon・文字baseline、light/dark/selected tint・custom color icon、20回高速reorder・永続化・row-on／insertion分離・external folder追加／file拒否、Sidebar row transfer／TrashとFinder modifier/volume matrixを含む。
 
 - Phase 1: 全レイアウト、正規化、ナビゲーション、ペイン操作、D&Dソース判定、永続化、ファイル安全性
 - Phase 2: v1→v2移行、タブ独立性と移動・複製、宛先明示とURL固定、キュー順序・キャンセル・失敗継続、ペインセット破損分離、モジュール文脈

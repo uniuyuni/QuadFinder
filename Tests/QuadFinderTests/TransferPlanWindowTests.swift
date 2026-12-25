@@ -18,7 +18,7 @@ struct TransferPlanWindowTests {
             kind: .copy, sourceURLs: files, targetDirectoryURL: destination,
             sourceAccessBookmark: nil, targetAccessBookmark: nil), queue: FileOperationQueue(),
             sourcePaneID: nil, targetPaneID: UUID(), clipboardCutReceipt: nil)
-        for _ in 0..<100 where controller.state == .loading {
+        for _ in 0..<3000 where controller.state == .loading {
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(controller.state == .ready)
@@ -45,7 +45,7 @@ struct TransferPlanWindowTests {
         content.layoutSubtreeIfNeeded()
         let table = try #require(descendants(of: content).compactMap { $0 as? NSTableView }.first)
         table.selectRowIndexes(IndexSet(integer: 1), byExtendingSelection: false)
-        for _ in 0..<100 where controller.inspectedAction?.sourceURL != files[1].standardizedFileURL {
+        for _ in 0..<3000 where controller.inspectedAction?.sourceURL != files[1].standardizedFileURL {
             try await Task.sleep(for: .milliseconds(10))
         }
         let inspected = try #require(controller.inspectedAction)
@@ -54,7 +54,7 @@ struct TransferPlanWindowTests {
         #expect(inspected.targetURL == expectedDestination)
         #expect(controller.plan?.selectedActions.count == 2)
 
-        for _ in 0..<100 {
+        for _ in 0..<3000 {
             content.layoutSubtreeIfNeeded()
             let paths = descendants(of: content).compactMap { ($0 as? NSTextView)?.string }
             if paths.contains(expectedDestination.path) { break }

@@ -96,6 +96,7 @@ enum TextModuleIO {
             if chunk.isEmpty { break }
             data.append(chunk)
         }
+        if isLarge { data = wholeCharacters(data, encoding: forcedEncoding) }
         if forcedEncoding == nil, TextFileCodec.isLikelyBinary(data) {
             return TextLoadResult(text: "", encoding: .utf8, newline: .lf,
                                   byteCount: size, isBinary: true, isWindowed: isLarge)
@@ -117,6 +118,49 @@ enum TextModuleIO {
         return TextLoadResult(text: normalizeNewlines(text), encoding: encoding,
                               newline: detectNewline(text), byteCount: size,
                               isBinary: false, isWindowed: isLarge)
+    }
+
+    /// The first window of a large file can stop inside a character, which would fail
+    /// the strict decoding or make it look like another encoding. Leaves that character out.
+    private static func wholeCharacters(_ data: Data, encoding: TextDocumentEncoding?) -> Data {
+        // ISO-2022-JP is all ASCII bytes, so it would pass for UTF-8 when cut in the middle.
+        if encoding == nil || encoding == .iso2022JP,
+           let escape = data.lastIndex(of: 0x1B), let whole = wholeISO2022JP(data, lastEscape: escape) {
+            return whole
+        }
+        if encoding == nil, data.count >= 4 {
+            var start = data.count - 1
+            while data.count - start < 4, data[data.startIndex + start] & 0xC0 == 0x80 { start -= 1 }
+            let lead = data[data.startIndex + start]
+            let needed = lead >= 0xF0 ? 4 : lead >= 0xE0 ? 3 : lead >= 0xC0 ? 2 : 1
+            let trimmed = data.count - start < needed ? data.prefix(start) : data
+            if String(data: trimmed, encoding: .utf8) != nil { return Data(trimmed) }
+        }
+        for cut in 0...3 {
+            let trimmed = Data(data.dropLast(cut))
+            if let encoding {
+                if String(data: trimmed, encoding: encoding.stringEncoding) != nil { return trimmed }
+            } else if (try? TextFileCodec.decode(trimmed)) != nil { return trimmed }
+        }
+        return data
+    }
+
+    /// Ends the data between two characters and in ASCII mode. Nil if it is not ISO-2022-JP.
+    private static func wholeISO2022JP(_ data: Data, lastEscape: Data.Index) -> Data? {
+        // Other sequences, such as terminal colours, are not ISO-2022-JP.
+        if let next = data[data.index(after: lastEscape)...].first, next != 0x24, next != 0x28 { return nil }
+        // The cut is at most inside the last sequence or inside one two-byte character.
+        var ends = [data.endIndex, data.endIndex - 1, lastEscape]
+        ends += [2, 3].map { data.endIndex - $0 }
+        for end in ends where end > data.startIndex {
+            var trimmed = Data(data[data.startIndex..<end])
+            if let escape = trimmed.lastIndex(of: 0x1B),
+               trimmed[escape...].starts(with: [0x1B, 0x24]) || trimmed[escape...].starts(with: [0x1B, 0x28, 0x49]) {
+                trimmed.append(contentsOf: [0x1B, 0x28, 0x42])
+            }
+            if String(data: trimmed, encoding: .iso2022JP) != nil { return trimmed }
+        }
+        return nil
     }
 
     static func detectEncoding(_ data: Data) -> (TextDocumentEncoding, Int) {
@@ -291,6 +335,10 @@ final class TextEditorDocumentModel: ObservableObject {
     @Published var line = 1
     @Published var column = 1
     @Published var selectionCount = 0
+    /// An encoding picked while there is unsaved text; nothing is re-read until the user decides.
+    @Published private(set) var pendingEncoding: TextDocumentEncoding?
+    /// Why the last automatic save failed.
+    @Published private(set) var autosaveFailure: String?
     private(set) var url: URL?
     private var stamp: TextFileStamp?
     private var externalStamp: ExternalFileStamp?
@@ -300,6 +348,7 @@ final class TextEditorDocumentModel: ObservableObject {
     func select(_ url: URL?) async {
         guard url != self.url else { return }
         self.url = url; state = url == nil ? .empty : .loading; isDirty = false; isLarge = false; conflict = false
+        pendingEncoding = nil; autosaveFailure = nil
         guard let url else { text = ""; return }
         let token = UUID(); generation = token
         do {
@@ -316,6 +365,40 @@ final class TextEditorDocumentModel: ObservableObject {
             let loaded = try await Task.detached { try TextModuleIO.load(url, forcedEncoding: forced) }.value
             apply(loaded); stamp = TextFileStamp.capture(url); externalStamp = try? ExternalFileStamp.capture(at: url); isDirty = false
         } catch { state = .failed(error.localizedDescription) }
+    }
+
+    /// The encoding picker's choice. It re-reads the file only when no unsaved text would be lost.
+    @discardableResult
+    func chooseEncoding(_ value: TextDocumentEncoding, hasUnsavedChanges: Bool) -> Task<Void, Never>? {
+        guard value != pickedEncoding else { return nil }
+        guard !hasUnsavedChanges else { pendingEncoding = value; return nil }
+        encoding = value
+        return Task { await reload(forced: value) }
+    }
+
+    func cancelEncodingChange() { pendingEncoding = nil }
+
+    /// What the encoding picker shows. Nothing after a failed read, so that any choice reads again.
+    var pickedEncoding: TextDocumentEncoding? {
+        if case .failed = state { return nil }
+        return encoding
+    }
+
+    /// The user gave up the unsaved text; a failed re-read must not keep it as unsaved.
+    func discardChanges() { isDirty = false }
+
+    /// Runs an automatic save and keeps the reason when it fails. Returns false on failure.
+    func autosave(_ save: () async throws -> TextSaveHistoryOutcome?,
+                  saved: (TextSaveHistoryOutcome) -> Void) async -> Bool {
+        do {
+            let outcome = try await save()
+            autosaveFailure = nil
+            if let outcome { saved(outcome) }
+            return true
+        } catch {
+            autosaveFailure = error.localizedDescription
+            return false
+        }
     }
 
     private func apply(_ result: TextLoadResult) {
@@ -356,7 +439,7 @@ final class TextEditorDocumentModel: ObservableObject {
             return .init(target: target, beforeBackup: beforeBackup, afterBackup: afterBackup,
                          beforeFingerprint: beforeFP, afterFingerprint: afterFP, byteCount: afterFP.size)
         }.value
-        if destination == nil { isDirty = false; stamp = TextFileStamp.capture(target); externalStamp = try? ExternalFileStamp.capture(at: target); conflict = false }
+        if destination == nil { autosaveFailure = nil; isDirty = false; stamp = TextFileStamp.capture(target); externalStamp = try? ExternalFileStamp.capture(at: target); conflict = false }
         return outcome
     }
 
@@ -371,7 +454,7 @@ final class TextEditorDocumentModel: ObservableObject {
     }
 
     nonisolated private static func historyBackup(of url: URL, suffix: String) throws -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let base = UserLocations.applicationSupport!
             .appendingPathComponent("QuadFinder/TextEditHistory", isDirectory: true)
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
         let result = base.appendingPathComponent("\(UUID().uuidString)-\(suffix)")
@@ -397,6 +480,7 @@ struct NativePlainTextEditor: NSViewRepresentable {
     let onSelection: (Int, Int, Int) -> Void
     let onSave: () -> Void
     @Binding var requestedLine: Int?
+    var font: NSFont? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
     func makeNSView(context: Context) -> NSScrollView {
@@ -427,7 +511,13 @@ struct NativePlainTextEditor: NSViewRepresentable {
         // SwiftUI refreshes when the caret or the surrounding panel changes.
         // Leave AppKit's marked text and typing attributes intact until commit.
         guard !view.isComposing else { return }
-        if view.string != text { let range = view.selectedRange(); view.string = text; view.setSelectedRange(NSRange(location: min(range.location, view.string.utf16.count), length: 0)) }
+        if view.string != text {
+            let range = view.selectedRange()
+            // An override font, or the default one after it, must be in force before the new text is laid out.
+            if font != nil || context.coordinator.presentation?.font != nil { view.string = ""; view.font = resolvedFont }
+            view.string = text
+            view.setSelectedRange(NSRange(location: min(range.location, view.string.utf16.count), length: 0))
+        }
         configure(view, scroll: scroll, coordinator: context.coordinator)
         if let requestedLine { context.coordinator.go(to: requestedLine, in: view); DispatchQueue.main.async { self.requestedLine = nil } }
     }
@@ -446,13 +536,16 @@ struct NativePlainTextEditor: NSViewRepresentable {
         let fontSize: CGFloat
         let tabWidth: Int
         let showsInvisibles: Bool
+        let font: NSFont?
     }
 
+    private var resolvedFont: NSFont { font ?? .monospacedSystemFont(ofSize: fontSize, weight: .regular) }
+
     private func configure(_ view: NSTextView, scroll: NSScrollView, coordinator: Coordinator) {
-        let presentation = Presentation(wraps: wraps, fontSize: fontSize, tabWidth: tabWidth, showsInvisibles: showsInvisibles)
+        let presentation = Presentation(wraps: wraps, fontSize: fontSize, tabWidth: tabWidth, showsInvisibles: showsInvisibles, font: font)
         guard presentation != coordinator.presentation else { return }
         coordinator.presentation = presentation
-        view.font = .monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        view.font = resolvedFont
         view.textContainerInset = NSSize(width: 6, height: 5)
         view.textContainer?.widthTracksTextView = wraps
         view.textContainer?.containerSize = NSSize(width: wraps ? scroll.contentSize.width : .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
@@ -648,6 +741,11 @@ struct TextEditorModuleView: View {
             }.buttonStyle(.borderless)
             controls
             if model.conflict { conflictBanner }
+            if let reason = model.autosaveFailure {
+                Label(L10n.format("自動保存に失敗しました: %@", reason), systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).frame(maxWidth: .infinity, alignment: .leading).padding(5)
+                    .background(.orange.opacity(0.18))
+            }
             Divider()
             content
             status
@@ -674,7 +772,7 @@ struct TextEditorModuleView: View {
             guard autosave, model.isDirty, !model.isLarge else { return }
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled else { return }
-            if let outcome = try? await model.save() { record(outcome) }
+            _ = await model.autosave({ try await model.save() }, saved: record)
         }
         .sheet(isPresented: $showCompare) { TextExternalComparisonView(url: model.url, edited: model.text) }
         .confirmationDialog(
@@ -688,7 +786,9 @@ struct TextEditorModuleView: View {
             Button(L10n.tr("変更を破棄"), role: .destructive) { discardAndContinueTransition() }
             Button(L10n.tr("キャンセル"), role: .cancel) { cancelTransition() }
         } message: {
-            Text(L10n.format("%@には保存されていない変更があります。", model.url?.lastPathComponent ?? L10n.tr("このファイル")))
+            Text([L10n.format("%@には保存されていない変更があります。", model.url?.lastPathComponent ?? L10n.tr("このファイル")),
+                  model.autosaveFailure.map { L10n.format("自動保存に失敗しました: %@", $0) }]
+                .compactMap { $0 }.joined(separator: "\n"))
         }
         .alert(L10n.tr("保存できません"), isPresented: Binding(get: { error != nil }, set: {
             if !$0 { error = nil; restoreEditorFocus() }
@@ -698,8 +798,23 @@ struct TextEditorModuleView: View {
     private var controls: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 5) {
-                Picker(L10n.tr("文字コード"), selection: $model.encoding) { ForEach(TextDocumentEncoding.allCases) { Text($0.rawValue).tag($0) } }
-                    .labelsHidden().frame(width: 105).onChange(of: model.encoding) { _, value in Task { await model.reload(forced: value) } }
+                // The setter runs only for the user's choice, not when opening a file sets the detected encoding.
+                Picker(L10n.tr("文字コード"), selection: Binding(get: { model.pickedEncoding }, set: {
+                    if let value = $0 { model.chooseEncoding(value, hasUnsavedChanges: isDocumentDirty) }
+                })) { ForEach(TextDocumentEncoding.allCases) { Text($0.rawValue).tag(Optional($0)) } }
+                    .labelsHidden().frame(width: 105)
+                    .confirmationDialog(
+                        L10n.tr("変更内容を保存しますか？"),
+                        isPresented: Binding(get: { model.pendingEncoding != nil },
+                                             set: { if !$0 { model.cancelEncodingChange() } }),
+                        titleVisibility: .visible, presenting: model.pendingEncoding
+                    ) { value in
+                        Button(L10n.tr("保存")) { reopen(with: value, saving: true) }
+                        Button(L10n.tr("変更を破棄"), role: .destructive) { reopen(with: value, saving: false) }
+                        Button(L10n.tr("キャンセル"), role: .cancel) { model.cancelEncodingChange() }
+                    } message: { _ in
+                        Text(L10n.format("%@には保存されていない変更があります。", model.url?.lastPathComponent ?? L10n.tr("このファイル")))
+                    }
                 Picker(L10n.tr("改行"), selection: $model.newline) { ForEach(TextNewline.allCases, id: \.self) { Text($0.rawValue).tag($0) } }.labelsHidden().frame(width: 70)
                 Toggle(L10n.tr("折返"), isOn: $model.wraps).toggleStyle(.button)
                 Toggle(L10n.tr("空白"), isOn: $model.showsInvisibles).toggleStyle(.button)
@@ -747,7 +862,7 @@ struct TextEditorModuleView: View {
     }
 
     private var status: some View {
-        HStack { Text(L10n.format("行 %1$lld, 桁 %2$lld", Int64(model.line), Int64(model.column))); if model.selectionCount > 0 { Text(L10n.format("選択 %lld", Int64(model.selectionCount))) }; Spacer(); Text(ByteCountFormatter.string(fromByteCount: Int64(model.byteCount), countStyle: .file)); Text(model.encoding.rawValue); Text(model.newline.rawValue) }.font(.caption2).foregroundStyle(.secondary)
+        HStack { Text(L10n.format("行 %1$lld, 桁 %2$lld", Int64(model.line), Int64(model.column))); if model.selectionCount > 0 { Text(L10n.format("選択 %lld", Int64(model.selectionCount))) }; Spacer(); Text(ByteCountFormatter.string(fromByteCount: Int64(model.byteCount), countStyle: .file)); Text(model.pickedEncoding?.rawValue ?? "—"); Text(model.newline.rawValue) }.font(.caption2).foregroundStyle(.secondary)
     }
 
     private func save(overwriteExternal: Bool = false) {
@@ -797,15 +912,24 @@ struct TextEditorModuleView: View {
     }
 
     private func attemptAutoSaveAndContinue() async {
-        do {
-            if let outcome = try await saveCurrent() { record(outcome) }
-            autoSaveTransitionInFlight = false
-            continueResolvedTransition()
-        } catch {
-            autoSaveTransitionInFlight = false
-            // An external conflict or write failure needs the user's explicit
-            // choice; never discard the in-memory document automatically.
-            showsDirtyPrompt = true
+        let saved = await model.autosave({ try await saveCurrent() }, saved: record)
+        autoSaveTransitionInFlight = false
+        // An external conflict or write failure needs the user's explicit
+        // choice; never discard the in-memory document automatically.
+        if saved { continueResolvedTransition() } else { showsDirtyPrompt = true }
+    }
+
+    private func reopen(with encoding: TextDocumentEncoding, saving: Bool) {
+        model.cancelEncodingChange()
+        Task {
+            do {
+                if saving { if let outcome = try await saveCurrent() { record(outcome) } }
+                else {
+                    if model.isLarge { largeController.discard() }
+                    model.discardChanges()
+                }
+                await model.reload(forced: encoding)
+            } catch { self.error = error.localizedDescription }
         }
     }
 
@@ -825,6 +949,7 @@ struct TextEditorModuleView: View {
 
     private func discardAndContinueTransition() {
         showsDirtyPrompt = false
+        if model.isLarge { largeController.discard() }
         continueResolvedTransition()
     }
 

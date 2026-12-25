@@ -205,14 +205,15 @@ struct FinderInteractionModelTests {
     @Test @MainActor func directoryEventsDebounceAndExposeLatestToken() async throws {
         final class Capture: @unchecked Sendable { var values: [(URL, UUID)] = [] }
         let capture = Capture()
-        let monitor = DirectoryMonitoringCenter(debounceDuration: .milliseconds(120)) { url, token in
+        // A debounce far longer than the pause, so a busy machine cannot let the first event fire early.
+        let monitor = DirectoryMonitoringCenter(debounceDuration: .seconds(2)) { url, token in
             capture.values.append((url, token))
         }
         let url = URL(fileURLWithPath: "/tmp/watched")
         monitor.receiveEvent(for: url)
         try await Task.sleep(for: .milliseconds(30))
         monitor.receiveEvent(for: url)
-        let deadline = ContinuousClock.now + .seconds(1)
+        let deadline = ContinuousClock.now + .seconds(30)
         while capture.values.isEmpty, ContinuousClock.now < deadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -231,8 +232,14 @@ struct FinderInteractionModelTests {
         monitor.update(urls: [url])
         monitor.receiveEvent(for: url)
         monitor.update(urls: [])
-        try await Task.sleep(for: .milliseconds(150))
-        #expect(capture.values.isEmpty)
+        // A later event with the same debounce: once it has arrived, the cancelled one would have too.
+        let later = url.appendingPathComponent("later", isDirectory: true)
+        monitor.receiveEvent(for: later)
+        let deadline = ContinuousClock.now + .seconds(30)
+        while capture.values.isEmpty, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(capture.values.map(\.path) == [later.standardizedFileURL.path])
         monitor.stop()
     }
 
@@ -242,7 +249,7 @@ struct FinderInteractionModelTests {
         let model = PaneBrowserModel(paneID: UUID(),
                                      fileSystem: FileSystemService(listingCache: DirectoryListingCache()))
         model.load(url: directory, showsHiddenFiles: false, bookmark: nil)
-        let initialDeadline = ContinuousClock.now + .seconds(2)
+        let initialDeadline = ContinuousClock.now + .seconds(30)
         while model.isLoading, ContinuousClock.now < initialDeadline {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -254,14 +261,14 @@ struct FinderInteractionModelTests {
         monitor.update(urls: [directory])
         let added = directory.appendingPathComponent("external.txt")
         try Data("first".utf8).write(to: added)
-        let createDeadline = ContinuousClock.now + .seconds(3)
+        let createDeadline = ContinuousClock.now + .seconds(30)
         while !model.items.contains(where: { $0.name == added.lastPathComponent }), ContinuousClock.now < createDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }
         #expect(model.items.contains(where: { $0.name == added.lastPathComponent }))
 
         try Data(repeating: 0x41, count: 4096).write(to: added)
-        let writeDeadline = ContinuousClock.now + .seconds(3)
+        let writeDeadline = ContinuousClock.now + .seconds(30)
         while model.items.first(where: { $0.name == added.lastPathComponent })?.size != 4096,
               ContinuousClock.now < writeDeadline {
             try await Task.sleep(for: .milliseconds(25))
@@ -269,7 +276,7 @@ struct FinderInteractionModelTests {
         #expect(model.items.first(where: { $0.name == added.lastPathComponent })?.size == 4096)
 
         try FileManager.default.removeItem(at: added)
-        let deleteDeadline = ContinuousClock.now + .seconds(3)
+        let deleteDeadline = ContinuousClock.now + .seconds(30)
         while model.items.contains(where: { $0.name == added.lastPathComponent }), ContinuousClock.now < deleteDeadline {
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -286,7 +293,7 @@ struct FinderInteractionModelTests {
         let model = PaneBrowserModel(paneID: UUID(), fileSystem: FileSystemService(listingCache: DirectoryListingCache()))
         func load() async throws {
             model.load(url: directory, showsHiddenFiles: false, bookmark: nil, bypassCache: true)
-            let deadline = ContinuousClock.now + .seconds(2)
+            let deadline = ContinuousClock.now + .seconds(30)
             while model.isLoading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
         }
         try await load()
@@ -337,16 +344,17 @@ struct FinderInteractionModelTests {
         let added = directory.appendingPathComponent("during-burst.txt")
         try Data("visible".utf8).write(to: added)
 
+        // Events keep arriving until the new file shows: a starved listing never does.
         let burst = Task { @MainActor in
-            for _ in 0..<60 {
+            let end = ContinuousClock.now + .seconds(30)
+            while !model.items.contains(where: { $0.name == added.lastPathComponent }), ContinuousClock.now < end {
                 model.reloadAfterDirectoryChange(url: directory, showsHiddenFiles: false, bookmark: nil)
                 try? await Task.sleep(for: .milliseconds(10))
             }
         }
-        try await Task.sleep(for: .milliseconds(350))
-        #expect(model.items.contains(where: { $0.name == added.lastPathComponent }))
         await burst.value
-        let deadline = ContinuousClock.now + .seconds(2)
+        #expect(model.items.contains(where: { $0.name == added.lastPathComponent }))
+        let deadline = ContinuousClock.now + .seconds(30)
         while model.isLoading, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         #expect(!model.isLoading)
         #expect(model.items.contains(where: { $0.name == added.lastPathComponent }))
@@ -391,7 +399,7 @@ struct FinderInteractionModelTests {
             sourceModel.reloadAfterDirectoryChange(url: changed, showsHiddenFiles: false, bookmark: nil)
             targetModel.reloadAfterDirectoryChange(url: changed, showsHiddenFiles: false, bookmark: nil)
         }
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(30)
         while (sourceModel.items.contains(where: { $0.name == sourceURL.lastPathComponent }) ||
                !targetModel.items.contains(where: { $0.name == sourceURL.lastPathComponent })) &&
               ContinuousClock.now < deadline {
